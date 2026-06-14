@@ -90,6 +90,8 @@ $config = [
         'behind_https_proxy' => $envBool('APP_BEHIND_HTTPS_PROXY', false),
         'login_max_attempts' => $envInt('APP_LOGIN_MAX_ATTEMPTS', 8),
         'login_window_seconds' => $envInt('APP_LOGIN_WINDOW_SECONDS', 600),
+        'history_page_size' => max(5, min(100, $envInt('APP_HISTORY_PAGE_SIZE', 20))),
+        'audit_page_size' => max(5, min(100, $envInt('APP_AUDIT_PAGE_SIZE', 25))),
     ],
     'db' => [
         'dsn' => $env('APP_DB_DSN', ''),

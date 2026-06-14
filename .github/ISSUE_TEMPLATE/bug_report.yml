@@ -1,0 +1,44 @@
+name: Bug report
+description: Report a reproducible problem
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Do not include credentials, enrollment codes, tokens, or private device data.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What happened and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction steps
+    validations:
+      required: true
+  - type: input
+    id: release
+    attributes:
+      label: Release hash
+      description: Value shown by server/version.php
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - PHP dashboard
+        - Node.js agent
+        - WebRTC
+        - Polling / long poll
+        - File transfer
+        - Installation / persistence
+        - Documentation
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Sanitized logs or screenshots

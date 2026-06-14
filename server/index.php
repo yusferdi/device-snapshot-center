@@ -29,6 +29,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['form'] ?? '') === 'login')
     }
 }
 
+if (!$devices && $activeView === 'operations') {
+    $activeView = 'devices';
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['form'] ?? '') === 'create_command') {
     require_admin();
 
@@ -336,7 +340,23 @@ $devices = [];
 $commands = [];
 $events = [];
 $latestFileList = null;
-$liveConfig = app_config()['live'] ?? [];
+$appConfig = app_config();
+$liveConfig = $appConfig['live'] ?? [];
+$workspaceViews = ['devices', 'operations', 'advanced', 'history', 'audit'];
+$activeView = in_array((string) ($_GET['view'] ?? ''), $workspaceViews, true)
+    ? (string) $_GET['view']
+    : 'devices';
+$historyPageSize = (int) ($appConfig['app']['history_page_size'] ?? 20);
+$auditPageSize = (int) ($appConfig['app']['audit_page_size'] ?? 25);
+$historyPage = max(1, (int) ($_GET['history_page'] ?? 1));
+$auditPage = max(1, (int) ($_GET['audit_page'] ?? 1));
+$historyTotal = 0;
+$auditTotal = 0;
+$historyPageCount = 1;
+$auditPageCount = 1;
+$historyOffset = 0;
+$auditOffset = 0;
+$pendingCommandCount = 0;
 
 if ($loggedIn) {
     try {
@@ -346,19 +366,30 @@ if ($loggedIn) {
              FROM devices
              ORDER BY last_seen DESC, id DESC'
         )->fetchAll();
+        $historyTotal = (int) db()->query('SELECT COUNT(*) FROM commands')->fetchColumn();
+        $auditTotal = (int) db()->query('SELECT COUNT(*) FROM audit_events')->fetchColumn();
+        $pendingCommandCount = (int) db()->query(
+            "SELECT COUNT(*) FROM commands WHERE status IN ('queued', 'running')"
+        )->fetchColumn();
+        $historyPageCount = max(1, (int) ceil($historyTotal / $historyPageSize));
+        $auditPageCount = max(1, (int) ceil($auditTotal / $auditPageSize));
+        $historyPage = min($historyPage, $historyPageCount);
+        $auditPage = min($auditPage, $auditPageCount);
+        $historyOffset = ($historyPage - 1) * $historyPageSize;
+        $auditOffset = ($auditPage - 1) * $auditPageSize;
         $commands = db()->query(
             'SELECT c.*, d.name AS device_name, d.device_uid
              FROM commands c
              JOIN devices d ON d.id = c.device_id
              ORDER BY c.id DESC
-             LIMIT 100'
+             LIMIT ' . $historyPageSize . ' OFFSET ' . $historyOffset
         )->fetchAll();
         $events = db()->query(
             'SELECT e.*, d.name AS device_name
              FROM audit_events e
              LEFT JOIN devices d ON d.id = e.device_id
              ORDER BY e.id DESC
-             LIMIT 20'
+             LIMIT ' . $auditPageSize . ' OFFSET ' . $auditOffset
         )->fetchAll();
         $latestFileList = db()->query(
             "SELECT c.*, d.name AS device_name
@@ -373,6 +404,31 @@ if ($loggedIn) {
     }
 }
 
+$historyFirst = $historyTotal > 0 ? $historyOffset + 1 : 0;
+$historyLast = min($historyTotal, $historyOffset + count($commands));
+$auditFirst = $auditTotal > 0 ? $auditOffset + 1 : 0;
+$auditLast = min($auditTotal, $auditOffset + count($events));
+$historyPageNumbers = array_values(array_unique(array_filter([
+    1,
+    $historyPage - 2,
+    $historyPage - 1,
+    $historyPage,
+    $historyPage + 1,
+    $historyPage + 2,
+    $historyPageCount,
+], static fn (int $page): bool => $page >= 1 && $page <= $historyPageCount)));
+sort($historyPageNumbers);
+$auditPageNumbers = array_values(array_unique(array_filter([
+    1,
+    $auditPage - 2,
+    $auditPage - 1,
+    $auditPage,
+    $auditPage + 1,
+    $auditPage + 2,
+    $auditPageCount,
+], static fn (int $page): bool => $page >= 1 && $page <= $auditPageCount)));
+sort($auditPageNumbers);
+
 $primaryDeviceId = $devices ? (int) $devices[0]['id'] : 0;
 $activeDeviceCount = 0;
 $favoriteDeviceCount = 0;
@@ -386,12 +442,6 @@ foreach ($devices as $device) {
         : max(0, (int) $device['last_seen_age_seconds']);
     if ($lastSeenAgeSeconds !== null && $lastSeenAgeSeconds <= $onlineWindowSeconds) {
         $activeDeviceCount++;
-    }
-}
-$pendingCommandCount = 0;
-foreach ($commands as $command) {
-    if (in_array((string) $command['status'], ['queued', 'running'], true)) {
-        $pendingCommandCount++;
     }
 }
 $fileListResult = [];
@@ -496,7 +546,7 @@ header('X-App-Release: ' . app_release());
             >
                 <div class="panel-heading">
                     <div>
-                        <h2>Live Screen</h2>
+                        <h2>Layar Langsung</h2>
                         <div class="live-metrics">
                             <span class="live-pill" data-live-freshness>Frame -</span>
                             <span class="live-pill" data-live-queue>Queue -</span>
@@ -574,7 +624,7 @@ header('X-App-Release: ' . app_release());
                     </div>
                     <aside class="live-controls" aria-label="Live session controls">
                         <div class="control-cluster device-cluster">
-                            <span class="control-cluster-title">Device</span>
+                            <span class="control-cluster-title">Perangkat</span>
                             <div class="select-wrap">
                                 <select data-live-device>
                                     <?php foreach ($devices as $device): ?>
@@ -589,7 +639,7 @@ header('X-App-Release: ' . app_release());
                             </div>
                         </div>
                         <div class="control-cluster connection-cluster">
-                            <span class="control-cluster-title">Connection</span>
+                            <span class="control-cluster-title">Koneksi</span>
                             <div class="select-wrap">
                                 <select aria-label="Connection method" data-live-transport-select>
                                     <?php foreach (transport_modes() as $transportKey => $transportLabel): ?>
@@ -600,7 +650,7 @@ header('X-App-Release: ' . app_release());
                             <p class="control-help" data-transport-help>Polling: paling kompatibel; agent mengecek perintah secara berkala.</p>
                         </div>
                         <div class="control-cluster speed-cluster">
-                            <span class="control-cluster-title">Speed</span>
+                            <span class="control-cluster-title">Respons</span>
                             <div class="segmented-control" role="group" aria-label="Live speed">
                                 <button class="segment" type="button" aria-pressed="false" title="Hemat bandwidth" data-live-speed="eco">Eco</button>
                                 <button class="segment" type="button" aria-pressed="true" title="Seimbang" data-live-speed="flow">Flow</button>
@@ -608,10 +658,10 @@ header('X-App-Release: ' . app_release());
                             </div>
                         </div>
                         <div class="control-cluster access-cluster">
-                            <span class="control-cluster-title">Access</span>
+                            <span class="control-cluster-title">Izin Kontrol</span>
                             <label class="switch-row">
                                 <input type="checkbox" role="switch" aria-checked="false" aria-label="Live screen" data-live-toggle>
-                                <span>Live</span>
+                                <span>Layar</span>
                             </label>
                             <label class="switch-row">
                                 <input type="checkbox" role="switch" aria-checked="false" aria-label="Kontrol klik layar" data-control-toggle>
@@ -619,7 +669,7 @@ header('X-App-Release: ' . app_release());
                             </label>
                             <label class="switch-row">
                                 <input type="checkbox" role="switch" aria-checked="false" aria-label="Input keyboard remote" data-keyboard-toggle>
-                                <span>Keys</span>
+                                <span>Keyboard</span>
                             </label>
                         </div>
                     </aside>
@@ -627,19 +677,21 @@ header('X-App-Release: ' . app_release());
             </section>
         <?php endif; ?>
 
-        <nav class="workspace-tabs" aria-label="Workspace sections" data-workspace-tabs>
-            <button class="workspace-tab is-active" type="button" aria-selected="true" data-workspace-tab="devices">Devices</button>
-            <button class="workspace-tab" type="button" aria-selected="false" data-workspace-tab="operations">Operations</button>
-            <button class="workspace-tab" type="button" aria-selected="false" data-workspace-tab="advanced">Advanced</button>
-            <button class="workspace-tab" type="button" aria-selected="false" data-workspace-tab="history">History</button>
-            <button class="workspace-tab" type="button" aria-selected="false" data-workspace-tab="audit">Audit</button>
+        <nav class="workspace-tabs" aria-label="Menu dashboard" data-workspace-tabs>
+            <button class="workspace-tab <?= $activeView === 'devices' ? 'is-active' : '' ?>" type="button" aria-selected="<?= $activeView === 'devices' ? 'true' : 'false' ?>" aria-controls="workspace-devices" data-workspace-tab="devices">Perangkat</button>
+            <?php if ($devices): ?>
+                <button class="workspace-tab <?= $activeView === 'operations' ? 'is-active' : '' ?>" type="button" aria-selected="<?= $activeView === 'operations' ? 'true' : 'false' ?>" aria-controls="workspace-operations" data-workspace-tab="operations">File &amp; Bantuan</button>
+            <?php endif; ?>
+            <button class="workspace-tab <?= $activeView === 'advanced' ? 'is-active' : '' ?>" type="button" aria-selected="<?= $activeView === 'advanced' ? 'true' : 'false' ?>" aria-controls="workspace-advanced" data-workspace-tab="advanced">Lanjutan</button>
+            <button class="workspace-tab <?= $activeView === 'history' ? 'is-active' : '' ?>" type="button" aria-selected="<?= $activeView === 'history' ? 'true' : 'false' ?>" aria-controls="workspace-history" data-workspace-tab="history">Riwayat Tugas</button>
+            <button class="workspace-tab <?= $activeView === 'audit' ? 'is-active' : '' ?>" type="button" aria-selected="<?= $activeView === 'audit' ? 'true' : 'false' ?>" aria-controls="workspace-audit" data-workspace-tab="audit">Log Audit</button>
         </nav>
 
-        <section class="panel address-panel workspace-panel is-active" data-workspace-panel="devices">
+        <section id="workspace-devices" class="panel address-panel workspace-panel <?= $activeView === 'devices' ? 'is-active' : '' ?>" data-workspace-panel="devices" <?= $activeView === 'devices' ? '' : 'hidden' ?>>
             <div class="panel-heading">
                 <div>
-                    <h2>Address Book</h2>
-                    <p>Kelola profile, tag, dan favorite device.</p>
+                    <h2>Daftar Perangkat</h2>
+                    <p>Kelola nama, tag, favorit, dan izin akses perangkat.</p>
                 </div>
                 <label class="compact-label">
                     Search
@@ -696,7 +748,7 @@ header('X-App-Release: ' . app_release());
         </section>
 
         <?php if ($devices): ?>
-            <section class="grid two ops-grid workspace-panel" data-workspace-panel="operations" hidden>
+            <section id="workspace-operations" class="grid two ops-grid workspace-panel <?= $activeView === 'operations' ? 'is-active' : '' ?>" data-workspace-panel="operations" <?= $activeView === 'operations' ? '' : 'hidden' ?>>
                 <div class="panel">
                     <div class="panel-heading">
                         <div>
@@ -858,7 +910,7 @@ header('X-App-Release: ' . app_release());
             </section>
         <?php endif; ?>
 
-        <section class="grid two workspace-panel" data-workspace-panel="advanced" hidden>
+        <section id="workspace-advanced" class="grid two workspace-panel <?= $activeView === 'advanced' ? 'is-active' : '' ?>" data-workspace-panel="advanced" <?= $activeView === 'advanced' ? '' : 'hidden' ?>>
             <div class="panel">
                 <h2>Buat Tugas</h2>
                 <form method="post" action="<?= h(app_url()) ?>">
@@ -930,8 +982,14 @@ header('X-App-Release: ' . app_release());
             </div>
         </section>
 
-        <section class="panel workspace-panel" data-workspace-panel="history" hidden>
-            <h2>Riwayat Tugas</h2>
+        <section id="workspace-history" class="panel workspace-panel <?= $activeView === 'history' ? 'is-active' : '' ?>" data-workspace-panel="history" <?= $activeView === 'history' ? '' : 'hidden' ?>>
+            <div class="panel-heading">
+                <div>
+                    <h2>Riwayat Tugas</h2>
+                    <p>Status, hasil, dan artifact dari perintah yang telah dikirim.</p>
+                </div>
+                <span class="result-count"><?= number_format($historyTotal) ?> tugas</span>
+            </div>
             <div class="table-wrap">
                 <table>
                     <thead>
@@ -990,10 +1048,35 @@ header('X-App-Release: ' . app_release());
                     </tbody>
                 </table>
             </div>
+            <nav class="pagination" aria-label="Halaman riwayat tugas">
+                <span class="pagination-summary">Menampilkan <?= number_format($historyFirst) ?>-<?= number_format($historyLast) ?> dari <?= number_format($historyTotal) ?></span>
+                <?php if ($historyPageCount > 1): ?>
+                    <div class="pagination-pages">
+                        <?php if ($historyPage > 1): ?>
+                            <a class="page-link" href="<?= h(app_url() . '?' . http_build_query(['view' => 'history', 'history_page' => $historyPage - 1])) ?>" aria-label="Halaman sebelumnya">&lsaquo;</a>
+                        <?php endif; ?>
+                        <?php $historyPreviousPage = 0; ?>
+                        <?php foreach ($historyPageNumbers as $pageNumber): ?>
+                            <?php if ($historyPreviousPage > 0 && $pageNumber > $historyPreviousPage + 1): ?><span class="pagination-gap">...</span><?php endif; ?>
+                            <a class="page-link <?= $pageNumber === $historyPage ? 'is-current' : '' ?>" href="<?= h(app_url() . '?' . http_build_query(['view' => 'history', 'history_page' => $pageNumber])) ?>" <?= $pageNumber === $historyPage ? 'aria-current="page"' : '' ?>><?= $pageNumber ?></a>
+                            <?php $historyPreviousPage = $pageNumber; ?>
+                        <?php endforeach; ?>
+                        <?php if ($historyPage < $historyPageCount): ?>
+                            <a class="page-link" href="<?= h(app_url() . '?' . http_build_query(['view' => 'history', 'history_page' => $historyPage + 1])) ?>" aria-label="Halaman berikutnya">&rsaquo;</a>
+                        <?php endif; ?>
+                    </div>
+                <?php endif; ?>
+            </nav>
         </section>
 
-        <section class="panel workspace-panel" data-workspace-panel="audit" hidden>
-            <h2>Audit Events</h2>
+        <section id="workspace-audit" class="panel workspace-panel <?= $activeView === 'audit' ? 'is-active' : '' ?>" data-workspace-panel="audit" <?= $activeView === 'audit' ? '' : 'hidden' ?>>
+            <div class="panel-heading">
+                <div>
+                    <h2>Log Audit</h2>
+                    <p>Jejak aktivitas penting untuk penelusuran dan keamanan.</p>
+                </div>
+                <span class="result-count"><?= number_format($auditTotal) ?> event</span>
+            </div>
             <div class="table-wrap">
                 <table>
                     <thead>
@@ -1019,6 +1102,25 @@ header('X-App-Release: ' . app_release());
                     </tbody>
                 </table>
             </div>
+            <nav class="pagination" aria-label="Halaman log audit">
+                <span class="pagination-summary">Menampilkan <?= number_format($auditFirst) ?>-<?= number_format($auditLast) ?> dari <?= number_format($auditTotal) ?></span>
+                <?php if ($auditPageCount > 1): ?>
+                    <div class="pagination-pages">
+                        <?php if ($auditPage > 1): ?>
+                            <a class="page-link" href="<?= h(app_url() . '?' . http_build_query(['view' => 'audit', 'audit_page' => $auditPage - 1])) ?>" aria-label="Halaman sebelumnya">&lsaquo;</a>
+                        <?php endif; ?>
+                        <?php $auditPreviousPage = 0; ?>
+                        <?php foreach ($auditPageNumbers as $pageNumber): ?>
+                            <?php if ($auditPreviousPage > 0 && $pageNumber > $auditPreviousPage + 1): ?><span class="pagination-gap">...</span><?php endif; ?>
+                            <a class="page-link <?= $pageNumber === $auditPage ? 'is-current' : '' ?>" href="<?= h(app_url() . '?' . http_build_query(['view' => 'audit', 'audit_page' => $pageNumber])) ?>" <?= $pageNumber === $auditPage ? 'aria-current="page"' : '' ?>><?= $pageNumber ?></a>
+                            <?php $auditPreviousPage = $pageNumber; ?>
+                        <?php endforeach; ?>
+                        <?php if ($auditPage < $auditPageCount): ?>
+                            <a class="page-link" href="<?= h(app_url() . '?' . http_build_query(['view' => 'audit', 'audit_page' => $auditPage + 1])) ?>" aria-label="Halaman berikutnya">&rsaquo;</a>
+                        <?php endif; ?>
+                    </div>
+                <?php endif; ?>
+            </nav>
         </section>
     <?php endif; ?>
 </main>

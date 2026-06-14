@@ -134,6 +134,15 @@ if (remoteVersion) {
   if (remoteVersion.features?.interactive_agent_persistence !== true) {
     failures.push("remote release does not advertise interactive_agent_persistence");
   }
+  if (remoteVersion.features?.paginated_activity !== true) {
+    failures.push("remote release does not advertise paginated_activity");
+  }
+  if (remoteVersion.features?.beginner_navigation !== true) {
+    failures.push("remote release does not advertise beginner_navigation");
+  }
+  if (remoteVersion.features?.open_source_baseline !== true) {
+    failures.push("remote release does not advertise open_source_baseline");
+  }
   if (remoteVersion.release !== expected.release) {
     console.log(`[verify] remote release label ${remoteVersion.release} differs from auto hash; validating file hashes`);
   }

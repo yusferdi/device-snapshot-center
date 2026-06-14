@@ -134,7 +134,7 @@
     });
   });
 
-  function activateWorkspacePanel(target) {
+  function activateWorkspacePanel(target, syncUrl = true) {
     workspaceTabs.forEach((tabButton) => {
       const active = tabButton.dataset.workspaceTab === target;
       tabButton.classList.toggle("is-active", active);
@@ -145,6 +145,13 @@
       panel.classList.toggle("is-active", active);
       panel.hidden = !active;
     });
+    if (syncUrl) {
+      const url = new URL(window.location.href);
+      url.searchParams.set("view", target);
+      url.searchParams.delete("history_page");
+      url.searchParams.delete("audit_page");
+      window.history.replaceState({}, "", url);
+    }
   }
 
   workspaceTabs.forEach((tabButton) => {

@@ -1385,6 +1385,73 @@ textarea:focus-visible {
   box-shadow: var(--shadow-inset);
 }
 
+.result-count {
+  flex: 0 0 auto;
+  border: 1px solid rgb(255 255 255 / 50%);
+  border-radius: 999px;
+  padding: 6px 10px;
+  color: var(--muted);
+  background: var(--panel-raised);
+  box-shadow: var(--shadow-sm);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-top: 14px;
+}
+
+.pagination-summary {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.pagination-pages {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.page-link,
+.pagination-gap {
+  display: inline-grid;
+  min-width: 36px;
+  min-height: 36px;
+  place-items: center;
+  border-radius: 6px;
+  font-weight: 800;
+}
+
+.page-link {
+  border: 1px solid rgb(255 255 255 / 50%);
+  color: var(--text);
+  background: var(--panel-raised);
+  box-shadow: var(--shadow-sm);
+  text-decoration: none;
+  transition: color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+}
+
+.page-link:hover {
+  color: var(--primary);
+  transform: translateY(-1px);
+}
+
+.page-link.is-current {
+  border-color: var(--primary);
+  color: white;
+  background: var(--primary);
+  box-shadow: var(--shadow-inset);
+}
+
+.pagination-gap {
+  color: var(--muted);
+}
+
 table {
   width: 100%;
   border-collapse: collapse;
@@ -1715,6 +1782,17 @@ pre {
   .table-wrap {
     overflow: visible;
     border: 0;
+  }
+
+  .pagination {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .pagination-pages {
+    max-width: 100%;
+    overflow-x: auto;
+    padding: 2px;
   }
 
   table,

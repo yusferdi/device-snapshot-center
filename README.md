@@ -10,6 +10,12 @@ https://lppsp.ui.ac.id/any/server
 
 Node.js di proyek ini hanya dipakai untuk agent device yang melakukan outbound polling ke dashboard PHP.
 
+## Status Open Source
+
+Proyek ini memakai lisensi [MIT](LICENSE). Baca [SECURITY.md](SECURITY.md) sebelum membuka deployment ke internet dan [CONTRIBUTING.md](CONTRIBUTING.md) sebelum mengirim perubahan. Rencana menuju rilis publik yang aman tersedia di [OPEN_SOURCE_PLAN.md](OPEN_SOURCE_PLAN.md).
+
+Project ini masih dalam fase pre-release. Gunakan pada perangkat yang kamu miliki atau yang memberikan izin eksplisit. Jangan mengandalkan project ini untuk melewati Windows Secure Desktop, UAC, lock screen, sleep, atau hibernate.
+
 ## Struktur
 
 ```text
@@ -38,6 +44,8 @@ Copy-Item .env.example .env
 - `APP_RELEASE` (`auto` menghitung identitas build dari file kritis)
 - `APP_UPLOAD_DIR`
 - `APP_MAX_UPLOAD_BYTES`
+- `APP_HISTORY_PAGE_SIZE`
+- `APP_AUDIT_PAGE_SIZE`
 
 Untuk testing lokal di folder proyek seperti kondisi sekarang, `APP_BASE_PATH=auto` sudah cukup.
 
