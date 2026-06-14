@@ -156,6 +156,19 @@ Fitur Native Agent Manager:
 
 Native manager dapat berjalan sebelum Node.js tersedia karena dibuat dengan PowerShell/WinForms bawaan Windows. Runtime Node portable yang diunduh disimpan di `agent/runtime/node/` dan tidak ikut Git.
 
+## Windows Session Broker
+
+Untuk startup unattended yang lebih tahan terhadap sign-in, unlock, fast user switching, dan perpindahan sesi, gunakan broker service native:
+
+```powershell
+cd agent
+.\install-broker-service.ps1 -NodePath "C:\nvm4w\nodejs\node.exe"
+```
+
+Broker berjalan sebagai LocalSystem tetapi tidak menjalankan Node agent langsung di Session 0. Broker memakai API Windows `WTSEnumerateSessions`, `WTSQueryUserToken`, dan `CreateProcessAsUser` untuk menjaga worker di sesi user aktif. Scheduled Task lama dinonaktifkan saat broker dipasang agar tidak membuat agent duplikat.
+
+Lihat [agent/windows-broker/README.md](agent/windows-broker/README.md) untuk batasan dan uninstall. Broker ini adalah fondasi arsitektur seperti remote-support app profesional: service menjaga lifecycle, sedangkan worker menangani dashboard/capture/control pada sesi interaktif.
+
 ## Web Agent Manager
 
 Selain manager native, masih tersedia GUI lokal berbasis Node.js:
@@ -292,7 +305,11 @@ Dashboard menyimpan `transport_mode` per device dan metode efektif terakhir. `Po
 
 `WebRTC` sekarang memakai endpoint signaling PHP `api/webrtc.php` dan Node dependency `node-datachannel`. Jalur ini mempercepat input mouse/keyboard melalui data channel direct. Agent `1.11+` juga menambahkan direct frame channel `screen-frame`: saat metode `WebRTC` dan toggle `Live` aktif, browser menerima JPEG frame langsung dari agent tanpa upload artifact, database, atau storage. Browser memberi grace period saat koneksi sementara `disconnected`, mencoba reconnect otomatis, dan tetap fallback ke HTTP. Pada NAT ketat, konfigurasi TURN diperlukan agar WebRTC dapat terhubung stabil.
 
-Windows UAC dan lock screen memakai Secure Desktop. Agent biasa tidak dapat menangkap atau mengontrol desktop tersebut. Agent `1.12+` mendeteksi Session 0/Secure Desktop, menghentikan capture/control sementara dengan error jelas, lalu melanjutkan setelah desktop interaktif tersedia.
+Windows UAC dan lock screen memakai Secure Desktop. Worker Node biasa tidak dapat menangkap atau mengontrol desktop tersebut. Agent `1.12+` mendeteksi Session 0/Secure Desktop, menghentikan capture/control sementara dengan error jelas, lalu melanjutkan setelah desktop interaktif tersedia.
+
+Agent `1.12.2+` mengirim status pause terstruktur ketika Secure Desktop atau Session 0 terdeteksi. Dashboard menahan antrean capture sementara, menonaktifkan kontrol, dan melakukan probe berkala sampai frame normal tersedia lagi. WebRTC tetap terhubung selama pause agar stream dapat pulih otomatis. Ini mencegah frame loop macet dan log error berulang tanpa mencoba melewati batas keamanan Windows.
+
+Akses langsung ke tampilan UAC/login screen membutuhkan komponen capture/input native yang ditandatangani dan diaudit secara terpisah. Broker service saat ini menyelesaikan lifecycle dan pemulihan sesi terlebih dahulu; ia tidak menurunkan kebijakan UAC atau mengklaim Secure Desktop sebagai desktop user biasa.
 
 - `APP_AGENT_LONG_POLL_MS=15000`: durasi tunggu request agent; isi `0` untuk memaksa short-poll.
 - `APP_LIVE_CAPTURE_INTERVAL_MS=1000`: interval default request frame live; mode Burst menurunkannya otomatis.

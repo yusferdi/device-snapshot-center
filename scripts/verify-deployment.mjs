@@ -143,6 +143,12 @@ if (remoteVersion) {
   if (remoteVersion.features?.open_source_baseline !== true) {
     failures.push("remote release does not advertise open_source_baseline");
   }
+  if (remoteVersion.features?.desktop_pause_recovery !== true) {
+    failures.push("remote release does not advertise desktop_pause_recovery");
+  }
+  if (remoteVersion.features?.session_broker_foundation !== true) {
+    failures.push("remote release does not advertise session_broker_foundation");
+  }
   if (remoteVersion.release !== expected.release) {
     console.log(`[verify] remote release label ${remoteVersion.release} differs from auto hash; validating file hashes`);
   }

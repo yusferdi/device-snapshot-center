@@ -68,6 +68,38 @@ try {
         'recovered command has an unexpected error'
     );
 
+    $blockedCaptureId = queue_device_command($deviceId, 'capture_screen');
+    $blockedResult = json_encode([
+        'error_code' => 'DESKTOP_UNAVAILABLE',
+        'retry_after_ms' => 5000,
+        'desktop' => [
+            'interactive' => false,
+            'sessionId' => 0,
+            'blocker' => '',
+            'reason' => 'agent berjalan di Windows Session 0',
+        ],
+    ], JSON_UNESCAPED_SLASHES);
+    $pdo->prepare(
+        "UPDATE commands
+         SET status = 'failed', result_json = ?, error_text = ?, completed_at = NOW()
+         WHERE id = ?"
+    )->execute([$blockedResult, 'Screen capture paused', $blockedCaptureId]);
+    $captureBlock = latest_capture_block($deviceId);
+    check(($captureBlock['code'] ?? '') === 'DESKTOP_UNAVAILABLE', 'desktop pause was not detected');
+    check(empty($captureBlock['retry_ready']), 'desktop pause retry backoff was not applied');
+    check((int) ($captureBlock['desktop']['sessionId'] ?? -1) === 0, 'desktop pause session was not preserved');
+    $pdo->prepare("UPDATE commands SET completed_at = DATE_SUB(NOW(), INTERVAL 6 SECOND) WHERE id = ?")
+        ->execute([$blockedCaptureId]);
+    check(!empty(latest_capture_block($deviceId)['retry_ready']), 'desktop pause did not become retryable');
+
+    $recoveredCaptureId = queue_device_command($deviceId, 'capture_screen');
+    $pdo->prepare(
+        "UPDATE commands
+         SET status = 'succeeded', result_json = '{}', completed_at = NOW()
+         WHERE id = ?"
+    )->execute([$recoveredCaptureId]);
+    check(latest_capture_block($deviceId) === null, 'desktop pause did not clear after a successful capture');
+
     echo "Reliability integration test: PASS\n";
 } finally {
     $pdo->prepare('DELETE FROM devices WHERE id = ?')->execute([$deviceId]);

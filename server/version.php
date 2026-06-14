@@ -45,6 +45,8 @@ json_response([
         'paginated_activity' => true,
         'beginner_navigation' => true,
         'open_source_baseline' => true,
+        'desktop_pause_recovery' => true,
+        'session_broker_foundation' => true,
     ],
     'files' => $files,
     'generated_at' => gmdate('c'),

@@ -28,3 +28,37 @@ jobs:
           node --check scripts/verify-deployment.mjs
       - name: Check example configuration
         run: php -r '$config = require "server/lib/config.php"; if (!is_array($config)) { exit(1); }'
+
+  windows-broker:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse PowerShell scripts
+        shell: powershell
+        run: |
+          $scripts = @(
+            "agent/install-broker-service.ps1",
+            "agent/uninstall-broker-service.ps1",
+            "agent/agent-supervisor.ps1"
+          )
+          foreach ($script in $scripts) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile(
+              (Resolve-Path $script),
+              [ref] $tokens,
+              [ref] $errors
+            ) | Out-Null
+            if ($errors.Count) {
+              throw ($errors | ForEach-Object Message | Out-String)
+            }
+          }
+      - name: Compile Windows session broker
+        shell: powershell
+        run: |
+          & "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" `
+            /nologo `
+            /target:exe `
+            /out:"$env:TEMP\DeviceSnapshotBroker.exe" `
+            /reference:System.ServiceProcess.dll `
+            agent\windows-broker\DeviceSnapshotBroker.cs

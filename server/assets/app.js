@@ -115,6 +115,9 @@
   let webRtcFrameObjectUrl = "";
   let webRtcMessageId = 0;
   let touchIndicatorTimer = null;
+  let captureBlockedUntil = 0;
+  let captureBlockId = null;
+  let desktopControlBlocked = false;
   const webRtcPending = new Map();
   const remoteKeysDown = new Set();
   const pointerEventsSupported = "PointerEvent" in window;
@@ -333,6 +336,50 @@
     mode.textContent = text;
     mode.dataset.state = state;
     root.dataset.mode = state;
+  }
+
+  function desktopBlockMessage(block) {
+    const desktop = block?.desktop || {};
+    if (Number(desktop.sessionId) === 0) {
+      return "Agent berjalan di Session 0. Jalankan melalui startup interaktif setelah sign-in.";
+    }
+    if (desktop.blocker) {
+      return "Secure Desktop aktif. Frame dan kontrol dilanjutkan otomatis setelah dialog ditutup.";
+    }
+    return block?.message || "Desktop interaktif belum tersedia. Agent akan mencoba kembali otomatis.";
+  }
+
+  function applyDesktopBlock(block, forceBackoff = false) {
+    if (!block) {
+      return false;
+    }
+    const blockId = block.id ?? `${block.code || "desktop"}:${block.desktop?.sessionId ?? ""}:${block.desktop?.blocker || ""}`;
+    if (forceBackoff || blockId !== captureBlockId) {
+      captureBlockId = blockId;
+      captureBlockedUntil = Date.now() + Math.max(500, Number(block.retry_after_ms || 1500));
+    } else if (block.retry_ready) {
+      captureBlockedUntil = 0;
+    }
+    desktopControlBlocked = true;
+    root.dataset.desktopState = "blocked";
+    setMode("Desktop paused", "paused");
+    setStatus(desktopBlockMessage(block));
+    syncControlState();
+    return true;
+  }
+
+  function clearDesktopBlock() {
+    if (!desktopControlBlocked && captureBlockId === null) {
+      return;
+    }
+    desktopControlBlocked = false;
+    captureBlockId = null;
+    captureBlockedUntil = 0;
+    root.dataset.desktopState = "ready";
+    if (liveToggle?.checked && !document.hidden) {
+      setMode("Live", "live");
+    }
+    syncControlState();
   }
 
   function setQueue(data) {
@@ -630,7 +677,16 @@
         webRtcFrameAssembly = null;
         await renderDirectFrame(frame);
       } else if (message.kind === "frame-error") {
-        setStatus(message.error || "WebRTC frame error");
+        if (message.error_code === "DESKTOP_UNAVAILABLE") {
+          applyDesktopBlock({
+            code: message.error_code,
+            message: message.error,
+            retry_after_ms: message.retry_after_ms,
+            desktop: message.desktop,
+          }, true);
+        } else {
+          setStatus(message.error || "WebRTC frame error");
+        }
       }
       return;
     }
@@ -826,7 +882,7 @@
   }
 
   function controlIsReady() {
-    return Boolean(controlToggle?.checked && screen?.classList.contains("ready"));
+    return Boolean(!desktopControlBlocked && controlToggle?.checked && screen?.classList.contains("ready"));
   }
 
   function keyboardIsReady() {
@@ -944,6 +1000,7 @@
         root.style.setProperty("--screen-aspect", `${loadedImage.naturalWidth} / ${loadedImage.naturalHeight}`);
       }
       screen.classList.add("ready");
+      clearDesktopBlock();
       controlToggle.disabled = false;
       syncControlState();
       empty.hidden = true;
@@ -995,6 +1052,7 @@
         root.style.setProperty("--screen-aspect", `${loadedImage.naturalWidth} / ${loadedImage.naturalHeight}`);
       }
       screen.classList.add("ready");
+      clearDesktopBlock();
       if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
         screen.animate(
           [{ opacity: 0.86 }, { opacity: 1 }],
@@ -1035,7 +1093,9 @@
         root.dataset.agentState = "offline";
         setStatus(data.device?.last_seen ? `Agent offline${agentVersion} · last seen ${data.device.last_seen}` : "Agent belum pernah terhubung");
       }
-      if (data.frame_error) {
+      if (data.frame_blocked) {
+        applyDesktopBlock(data.frame_blocked);
+      } else if (data.frame_error) {
         setStatus(data.frame_error);
       }
     } catch (error) {
@@ -1048,7 +1108,7 @@
   }
 
   async function requestFrame(options = {}) {
-    if (captureInFlight || document.hidden) {
+    if (captureInFlight || document.hidden || Date.now() < captureBlockedUntil) {
       return;
     }
     if (webRtcIsRequested() && webRtcFramesAvailable && webRtcFrameChannel?.readyState === "open") {

@@ -763,6 +763,44 @@ function latest_screen_command(int $deviceId): ?array
     return $command ?: null;
 }
 
+function latest_capture_block(int $deviceId): ?array
+{
+    $stmt = db()->prepare(
+        "SELECT id, status, error_text, result_json, completed_at,
+                TIMESTAMPDIFF(MICROSECOND, completed_at, NOW()) / 1000 AS completed_age_ms
+         FROM commands
+         WHERE device_id = ?
+           AND action = 'capture_screen'
+           AND status IN ('succeeded', 'failed')
+         ORDER BY id DESC
+         LIMIT 1"
+    );
+    $stmt->execute([$deviceId]);
+    $capture = $stmt->fetch();
+    if (!$capture || ($capture['status'] ?? '') !== 'failed') {
+        return null;
+    }
+
+    $result = json_decode((string) ($capture['result_json'] ?? ''), true);
+    if (!is_array($result) || ($result['error_code'] ?? '') !== 'DESKTOP_UNAVAILABLE') {
+        return null;
+    }
+
+    $retryAfterMs = max(500, min(15000, (int) ($result['retry_after_ms'] ?? 1500)));
+    $completedAt = (string) ($capture['completed_at'] ?? '');
+    $completedAgeMs = max(0, (int) ($capture['completed_age_ms'] ?? 0));
+
+    return [
+        'id' => (int) $capture['id'],
+        'code' => 'DESKTOP_UNAVAILABLE',
+        'message' => clean_text((string) ($capture['error_text'] ?? 'Desktop interaktif tidak tersedia'), 300),
+        'retry_after_ms' => $retryAfterMs,
+        'retry_ready' => $completedAgeMs >= $retryAfterMs,
+        'desktop' => is_array($result['desktop'] ?? null) ? $result['desktop'] : null,
+        'completed_at' => $completedAt,
+    ];
+}
+
 function delete_artifact_file(?string $artifactPath): void
 {
     if ($artifactPath === null || trim($artifactPath) === '') {

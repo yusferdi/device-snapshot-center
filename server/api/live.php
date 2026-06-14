@@ -269,7 +269,9 @@ if ($action === 'capture') {
         $recentFrame = (bool) $stmt->fetchColumn();
     }
 
-    if (!$recentFrame && !has_pending_action($deviceId, 'capture_screen')) {
+    $captureBlock = latest_capture_block($deviceId);
+    $captureBlocked = $captureBlock && empty($captureBlock['retry_ready']);
+    if (!$recentFrame && !$captureBlocked && !has_pending_action($deviceId, 'capture_screen')) {
         queue_device_command($deviceId, 'capture_screen', [
             'timeoutMs' => 15000,
             'profile' => $profile,
@@ -329,6 +331,7 @@ $latest = latest_screen_command($deviceId);
 $pending = pending_action_flags($deviceId);
 $frame = null;
 $frameError = null;
+$frameBlocked = latest_capture_block($deviceId);
 if ($latest) {
     $result = [];
     if (!empty($latest['result_json'])) {
@@ -348,22 +351,26 @@ if ($latest) {
         'screen' => $result['screen'] ?? null,
     ];
 }
-$stmt = db()->prepare(
-    "SELECT id, status, error_text
-     FROM commands
-     WHERE device_id = ?
-       AND action = 'capture_screen'
-     ORDER BY id DESC
-     LIMIT 1"
-);
-$stmt->execute([$deviceId]);
-$latestCapture = $stmt->fetch();
-if (
-    $latestCapture
-    && ($latestCapture['status'] ?? '') === 'failed'
-    && (!$latest || (int) $latestCapture['id'] > (int) $latest['id'])
-) {
-    $frameError = clean_text((string) ($latestCapture['error_text'] ?? 'Frame capture gagal'), 500);
+if ($frameBlocked) {
+    $frameError = $frameBlocked['message'];
+} else {
+    $stmt = db()->prepare(
+        "SELECT id, status, error_text
+         FROM commands
+         WHERE device_id = ?
+           AND action = 'capture_screen'
+         ORDER BY id DESC
+         LIMIT 1"
+    );
+    $stmt->execute([$deviceId]);
+    $latestCapture = $stmt->fetch();
+    if (
+        $latestCapture
+        && ($latestCapture['status'] ?? '') === 'failed'
+        && (!$latest || (int) $latestCapture['id'] > (int) $latest['id'])
+    ) {
+        $frameError = clean_text((string) ($latestCapture['error_text'] ?? 'Frame capture gagal'), 500);
+    }
 }
 
 json_response([
@@ -385,6 +392,7 @@ json_response([
     'pending_keyboard_state' => $pending['keyboard_state'],
     'pending_clipboard' => $pending['clipboard_write'],
     'frame_error' => $frameError,
+    'frame_blocked' => $frameBlocked,
     'transport' => [
         'profile' => 'adaptive-http',
         'requested' => (string) ($device['transport_mode'] ?? 'poll'),

@@ -9,7 +9,7 @@ import robot from "robotjs";
 import screenshotDesktop from "screenshot-desktop";
 
 const execFileAsync = promisify(execFile);
-const AGENT_VERSION = "1.12.1";
+const AGENT_VERSION = "1.12.2";
 const AGENT_BOOT_ID = crypto.randomUUID();
 const AGENT_BOOT_STARTED_AT = Date.now();
 const INSTANCE_LOCK_PATH = path.resolve("agent.instance.lock");
@@ -686,6 +686,37 @@ let cachedDisplaysAt = 0;
 let lastUploadedScreenHash = "";
 let cachedDesktopState = null;
 let cachedDesktopStateAt = 0;
+let lastDesktopStateSignature = "";
+let lastDesktopPauseLogAt = 0;
+
+class DesktopUnavailableError extends Error {
+  constructor(operation, desktop) {
+    const reason = desktop?.reason || "desktop interaktif tidak tersedia";
+    super(`${operation} paused: ${reason}. Agent akan melanjutkan otomatis setelah desktop interaktif tersedia.`);
+    this.name = "DesktopUnavailableError";
+    this.code = "DESKTOP_UNAVAILABLE";
+    this.desktop = desktop || null;
+    this.retryAfterMs = desktop?.sessionId === 0 ? 5000 : 1500;
+  }
+}
+
+function observeDesktopState(desktop) {
+  const signature = JSON.stringify([
+    Boolean(desktop?.interactive),
+    desktop?.sessionId ?? null,
+    desktop?.blocker || "",
+    desktop?.reason || "",
+  ]);
+  if (signature === lastDesktopStateSignature) {
+    return;
+  }
+  lastDesktopStateSignature = signature;
+  if (desktop?.interactive) {
+    console.log(`[agent] interactive desktop available session=${desktop.sessionId ?? "unknown"}`);
+  } else {
+    console.warn(`[agent] interactive desktop paused: ${desktop?.reason || "unavailable"}`);
+  }
+}
 
 async function cachedDisplayList() {
   if (Date.now() - cachedDisplaysAt < 60000) {
@@ -745,13 +776,14 @@ async function getDesktopState() {
     };
   }
   cachedDesktopStateAt = Date.now();
+  observeDesktopState(cachedDesktopState);
   return cachedDesktopState;
 }
 
 async function requireInteractiveDesktop(operation) {
   const desktop = await getDesktopState();
   if (!desktop.interactive) {
-    throw new Error(`${operation} paused: ${desktop.reason}. Sign in atau tutup Secure Desktop untuk melanjutkan.`);
+    throw new DesktopUnavailableError(operation, desktop);
   }
   return desktop;
 }
@@ -1695,10 +1727,24 @@ async function executeCommand(config, state, command) {
   try {
     await handleCommand(config, state, command);
   } catch (error) {
-    console.error(`[agent] command #${command.id} failed: ${error.message}`);
+    const desktopUnavailable = error?.code === "DESKTOP_UNAVAILABLE";
+    if (!desktopUnavailable || Date.now() - lastDesktopPauseLogAt >= 15000) {
+      const log = desktopUnavailable ? console.warn : console.error;
+      log(`[agent] command #${command.id} failed: ${error.message}`);
+      if (desktopUnavailable) {
+        lastDesktopPauseLogAt = Date.now();
+      }
+    }
     await complete(config, state, Number(command.id), {
       status: "failed",
-      error_text: error.stack || error.message,
+      error_text: desktopUnavailable ? error.message : (error.stack || error.message),
+      result_json: desktopUnavailable
+        ? {
+            error_code: error.code,
+            retry_after_ms: error.retryAfterMs,
+            desktop: error.desktop,
+          }
+        : null,
     });
   }
 }
@@ -1800,10 +1846,19 @@ function startWebRtcFrameLoop(channel, config, requestedFps = null) {
           sendJsonDataChannel(channel, {
             kind: "frame-error",
             error: error.message,
+            error_code: error?.code || "FRAME_ERROR",
+            retry_after_ms: Number(error?.retryAfterMs || 750),
+            desktop: error?.desktop || null,
           });
         } catch {}
-        console.error(`[agent] WebRTC frame failed: ${error.message}`);
-        await sleep(750);
+        if (error?.code !== "DESKTOP_UNAVAILABLE" || Date.now() - lastDesktopPauseLogAt >= 15000) {
+          const log = error?.code === "DESKTOP_UNAVAILABLE" ? console.warn : console.error;
+          log(`[agent] WebRTC frame failed: ${error.message}`);
+          if (error?.code === "DESKTOP_UNAVAILABLE") {
+            lastDesktopPauseLogAt = Date.now();
+          }
+        }
+        await sleep(Number(error?.retryAfterMs || 750));
       }
       const elapsed = Date.now() - startedAt;
       await sleep(Math.max(0, intervalMs - elapsed));
