@@ -29,10 +29,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['form'] ?? '') === 'login')
     }
 }
 
-if (!$devices && $activeView === 'operations') {
-    $activeView = 'devices';
-}
-
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['form'] ?? '') === 'create_command') {
     require_admin();
 
@@ -402,6 +398,10 @@ if ($loggedIn) {
     } catch (Throwable $th) {
         $error = $th->getMessage();
     }
+}
+
+if (!$devices && $activeView === 'operations') {
+    $activeView = 'devices';
 }
 
 $historyFirst = $historyTotal > 0 ? $historyOffset + 1 : 0;
