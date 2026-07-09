@@ -7,9 +7,10 @@ It solves these lifecycle problems:
 - the worker is relaunched after sign-in, unlock, session switch, or unexpected exit;
 - the Node.js worker is never launched directly in Session 0;
 - the broker remains running while no user session is active;
-- the legacy interactive Scheduled Task is disabled to avoid duplicate agents.
+- the legacy interactive Scheduled Task is disabled to avoid duplicate agents;
+- a native secure-desktop bridge is launched in the active session for guarded capture/click/pointer delegation when Windows switches to the input desktop.
 
-The broker does not disable UAC, Windows Security, or Secure Desktop. During UAC or lock-screen transitions, the dashboard pauses capture/control and resumes automatically. Capturing and controlling the actual Secure Desktop requires a separately reviewed, signed native capture/input component; it must not be implemented by weakening Windows security policy.
+The broker does not disable UAC, Windows Security, or Secure Desktop. The bridge attempts to use the current Windows input desktop as LocalSystem, so UAC-style secure prompts can keep rendering and accept basic pointer interaction without weakening Windows policy. Keyboard credential entry and full lock-screen parity still require a separately reviewed native implementation.
 
 Install from an elevated PowerShell:
 

@@ -11,8 +11,11 @@ Notable changes are documented here.
 - Open-source governance, security policy, issue templates, and CI checks.
 - Structured Secure Desktop and Session 0 pause recovery for HTTP and WebRTC frames.
 - Native Windows session broker foundation that relaunches the Node worker in the active interactive session.
+- Secure Desktop native bridge path for guarded capture, click, and pointer delegation when the broker service is installed.
+- Low-latency WebRTC frame backpressure so stale frames are dropped instead of queued.
 
 ### Changed
 
 - Dashboard page sizes can be configured with `APP_HISTORY_PAGE_SIZE` and `APP_AUDIT_PAGE_SIZE`.
 - Live control pauses without flooding logs and resumes automatically after the interactive desktop returns.
+- Live defaults are tuned for faster polling, tighter pointer batches, quicker WebRTC signaling, and higher direct-frame FPS.

@@ -23,7 +23,14 @@ $buildExe = Join-Path $env:TEMP "DeviceSnapshotBroker.exe"
 if (-not (Test-Path -LiteralPath $source)) { throw "Broker source not found at $source" }
 if (-not (Test-Path -LiteralPath $csc)) { throw ".NET Framework C# compiler not found at $csc" }
 
-& $csc /nologo /target:exe /out:$buildExe /reference:System.ServiceProcess.dll $source
+& $csc `
+    /nologo `
+    /target:exe `
+    /out:$buildExe `
+    /reference:System.ServiceProcess.dll `
+    /reference:System.Drawing.dll `
+    /reference:System.Web.Extensions.dll `
+    $source
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $buildExe)) {
     throw "Broker compilation failed."
 }

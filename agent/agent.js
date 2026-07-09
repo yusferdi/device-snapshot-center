@@ -2,6 +2,7 @@ import { execFile, execSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -9,7 +10,7 @@ import robot from "robotjs";
 import screenshotDesktop from "screenshot-desktop";
 
 const execFileAsync = promisify(execFile);
-const AGENT_VERSION = "1.12.2";
+const AGENT_VERSION = "1.13.0";
 const AGENT_BOOT_ID = crypto.randomUUID();
 const AGENT_BOOT_STARTED_AT = Date.now();
 const INSTANCE_LOCK_PATH = path.resolve("agent.instance.lock");
@@ -143,6 +144,7 @@ async function loadConfig() {
   const initialTransportMode = ["poll", "long-poll", "auto"].includes(String(config.initialTransportMode))
     ? String(config.initialTransportMode)
     : "poll";
+  const webRtcFrameFps = Math.round(clampNumber(config.webRtcFrameFps, 1, 60, 24));
 
   return {
     serverUrl: String(configuredServerUrl).replace(/\/+$/, ""),
@@ -168,9 +170,18 @@ async function loadConfig() {
     allowSessionRecording: Boolean(config.allowSessionRecording),
     allowPowerControl: Boolean(config.allowPowerControl),
     allowWebRtcTransport: config.allowWebRtcTransport !== false,
-    webRtcSignalPollMs: Math.round(clampNumber(config.webRtcSignalPollMs, 500, 10000, 1000)),
-    webRtcFrameFps: Math.round(clampNumber(config.webRtcFrameFps, 1, 24, 10)),
-    webRtcFrameChunkBytes: Math.round(clampNumber(config.webRtcFrameChunkBytes, 16384, 262144, 65536)),
+    allowSecureDesktopBridge: config.allowSecureDesktopBridge !== false,
+    secureDesktopBridgeTimeoutMs: Math.round(clampNumber(config.secureDesktopBridgeTimeoutMs, 500, 10000, 2500)),
+    webRtcSignalPollMs: Math.round(clampNumber(config.webRtcSignalPollMs, 250, 10000, 350)),
+    webRtcFrameFps,
+    webRtcFrameChunkBytes: Math.round(clampNumber(config.webRtcFrameChunkBytes, 16384, 262144, 131072)),
+    webRtcFrameMaxBufferedBytes: Math.round(clampNumber(
+      config.webRtcFrameMaxBufferedBytes,
+      262144,
+      16 * 1024 * 1024,
+      2 * 1024 * 1024
+    )),
+    webRtcFrameCaptureTimeoutMs: Math.round(clampNumber(config.webRtcFrameCaptureTimeoutMs, 750, 15000, 2500)),
     webRtcIceServers: Array.isArray(config.webRtcIceServers) && config.webRtcIceServers.length
       ? config.webRtcIceServers
       : [{ urls: "stun:stun.l.google.com:19302" }],
@@ -181,7 +192,7 @@ async function loadConfig() {
       262144,
       DEFAULT_MAX_CLIPBOARD_TEXT_BYTES
     )),
-    screenCaptureQuality: Number(config.screenCaptureQuality || 72),
+    screenCaptureQuality: Math.round(clampNumber(config.screenCaptureQuality, 30, 95, 72)),
     wheelScrollMultiplier: clampNumber(config.wheelScrollMultiplier, 0.25, 32, 16),
   };
 }
@@ -788,12 +799,139 @@ async function requireInteractiveDesktop(operation) {
   return desktop;
 }
 
+function secureDesktopBridgePipePath(sessionId) {
+  if (process.platform !== "win32" || !Number.isFinite(Number(sessionId)) || Number(sessionId) <= 0) {
+    return "";
+  }
+  return `\\\\.\\pipe\\DeviceSnapshotSecureBridge-${Number(sessionId)}`;
+}
+
+function canUseSecureDesktopBridge(config, desktop) {
+  return process.platform === "win32"
+    && config.allowSecureDesktopBridge
+    && desktop
+    && !desktop.interactive
+    && Number(desktop.sessionId) > 0
+    && secureDesktopBridgePipePath(desktop.sessionId) !== "";
+}
+
+function secureDesktopBridgeRequest(config, desktop, payload) {
+  const pipePath = secureDesktopBridgePipePath(desktop?.sessionId);
+  if (!pipePath) {
+    return Promise.reject(new Error("Secure desktop bridge pipe is not available for this session."));
+  }
+
+  const timeoutMs = Math.max(500, Number(config.secureDesktopBridgeTimeoutMs || 2500));
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection(pipePath);
+    let settled = false;
+    let buffer = "";
+    const finish = (error, result = null) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      if (error) {
+        reject(error);
+      } else {
+        resolve(result);
+      }
+    };
+    const timer = setTimeout(
+      () => finish(new Error(`Secure desktop bridge timed out after ${timeoutMs}ms.`)),
+      timeoutMs
+    );
+
+    socket.setEncoding("utf8");
+    socket.on("connect", () => {
+      socket.write(`${JSON.stringify(payload || { action: "status" })}\n`);
+    });
+    socket.on("data", (chunk) => {
+      buffer += chunk;
+      const newline = buffer.indexOf("\n");
+      if (newline < 0) {
+        return;
+      }
+      const line = buffer.slice(0, newline).trim();
+      try {
+        const response = JSON.parse(line || "{}");
+        if (response.ok === false) {
+          finish(new Error(response.error || "Secure desktop bridge request failed."));
+          return;
+        }
+        finish(null, response);
+      } catch (error) {
+        finish(new Error(`Invalid secure desktop bridge response: ${error.message}`));
+      }
+    });
+    socket.on("error", (error) => {
+      finish(new Error(`Secure desktop bridge unavailable: ${error.message}`));
+    });
+    socket.on("close", () => {
+      if (!settled) {
+        finish(new Error("Secure desktop bridge closed before responding."));
+      }
+    });
+  });
+}
+
+async function captureWithSecureDesktopBridge(config, payload, desktop) {
+  if (!canUseSecureDesktopBridge(config, desktop)) {
+    throw new Error("Secure desktop bridge is disabled or unavailable.");
+  }
+
+  const startedAt = Date.now();
+  const response = await secureDesktopBridgeRequest(config, desktop, { action: "capture" });
+  const buffer = Buffer.from(String(response.base64 || ""), "base64");
+  if (!buffer.length) {
+    throw new Error("Secure desktop bridge returned an empty frame.");
+  }
+  const sha256 = crypto.createHash("sha256").update(buffer).digest("hex");
+  const screen = response.screen && typeof response.screen === "object" ? response.screen : {};
+
+  return {
+    buffer,
+    fileName: `secure-screen-${new Date().toISOString().replace(/[:.]/g, "-")}.jpg`,
+    mimeType: String(response.mimeType || "image/jpeg"),
+    metadata: {
+      bytes: buffer.length,
+      sha256,
+      captureMs: Date.now() - startedAt,
+      capturedAt: String(response.capturedAt || new Date().toISOString()),
+      displays: [],
+      controlScreenSize: {
+        width: Number(screen.width || 0) || robot.getScreenSize().width,
+        height: Number(screen.height || 0) || robot.getScreenSize().height,
+      },
+      desktop: {
+        ...desktop,
+        secureBridge: true,
+        bridgeDesktop: String(response.desktop || ""),
+        bridgeScreen: screen,
+      },
+    },
+  };
+}
+
 async function captureScreen(config, payload) {
   if (!config.allowScreenCapture) {
     throw new Error("Screen capture is disabled in agent.config.json.");
   }
 
-  const desktop = await requireInteractiveDesktop("Screen capture");
+  const desktop = await getDesktopState();
+  if (!desktop.interactive) {
+    try {
+      return await captureWithSecureDesktopBridge(config, payload, desktop);
+    } catch (bridgeError) {
+      throw new DesktopUnavailableError("Screen capture", {
+        ...desktop,
+        bridgeError: bridgeError.message,
+      });
+    }
+  }
+
   const timeoutMs = Math.round(clampNumber(payload?.timeoutMs, 3000, 30000, 15000));
   const fileName = `screen-${new Date().toISOString().replace(/[:.]/g, "-")}.jpg`;
   const startedAt = Date.now();
@@ -927,7 +1065,33 @@ async function mouseClick(config, payload) {
     throw new Error("Remote mouse control is disabled in agent.config.json.");
   }
 
-  await requireInteractiveDesktop("Remote mouse");
+  const desktop = await getDesktopState();
+  if (!desktop.interactive) {
+    if (!canUseSecureDesktopBridge(config, desktop)) {
+      throw new DesktopUnavailableError("Remote mouse", desktop);
+    }
+    const x = clampInteger(payload?.x, 0, 20000, -1);
+    const y = clampInteger(payload?.y, 0, 20000, -1);
+    if (x < 0 || y < 0) {
+      throw new Error("payload.x and payload.y are required.");
+    }
+    const button = ["left", "right", "middle"].includes(String(payload?.button))
+      ? String(payload.button)
+      : "left";
+    const result = await secureDesktopBridgeRequest(config, desktop, {
+      action: "click",
+      x,
+      y,
+      button,
+      double: Boolean(payload?.double),
+    });
+    return {
+      ...result,
+      bridge: "secure-desktop",
+      requestedAt: new Date().toISOString(),
+    };
+  }
+
   const screenSize = robot.getScreenSize();
   const x = clampInteger(payload?.x, 0, Math.max(0, screenSize.width - 1), -1);
   const y = clampInteger(payload?.y, 0, Math.max(0, screenSize.height - 1), -1);
@@ -1001,10 +1165,34 @@ async function mouseInput(config, payload) {
     throw new Error("Remote mouse control is disabled in agent.config.json.");
   }
 
-  await requireInteractiveDesktop("Remote pointer");
   const events = Array.isArray(payload?.events) ? payload.events : [];
   if (!events.length || events.length > 128) {
     throw new Error("payload.events must contain between 1 and 128 pointer events.");
+  }
+
+  const desktop = await getDesktopState();
+  if (!desktop.interactive) {
+    if (!canUseSecureDesktopBridge(config, desktop)) {
+      throw new DesktopUnavailableError("Remote pointer", desktop);
+    }
+    const result = await secureDesktopBridgeRequest(config, desktop, {
+      action: "pointer",
+      events: events.map((event) => ({
+        type: String(event?.type || "").toLowerCase(),
+        button: ["left", "right", "middle"].includes(String(event?.button)) ? String(event.button) : "left",
+        x: clampInteger(event?.x, 0, 20000, 0),
+        y: clampInteger(event?.y, 0, 20000, 0),
+        deltaX: clampInteger(event?.deltaX, -120, 120, 0),
+        deltaY: clampInteger(event?.deltaY, -120, 120, 0),
+        sequence: clampInteger(event?.sequence, 0, Number.MAX_SAFE_INTEGER, 0),
+      })),
+    });
+    return {
+      ...result,
+      bridge: "secure-desktop",
+      gestureId: String(payload?.gestureId || ""),
+      requestedAt: new Date().toISOString(),
+    };
   }
 
   const epoch = clampInteger(payload?.epoch, 0, Number.MAX_SAFE_INTEGER, 0);
@@ -1775,15 +1963,24 @@ let activeWebRtcFrameChannel = null;
 let activeWebRtcFrameLoop = null;
 
 function sendJsonDataChannel(channel, payload) {
-  channel.sendMessage(JSON.stringify(payload));
+  return channel.sendMessage(JSON.stringify(payload));
 }
 
 function sendBinaryDataChannel(channel, buffer) {
   if (typeof channel.sendMessageBinary === "function") {
-    channel.sendMessageBinary(buffer);
-    return;
+    return channel.sendMessageBinary(buffer);
   }
-  channel.sendMessage(buffer);
+  return channel.sendMessage(buffer);
+}
+
+function dataChannelBufferedAmount(channel) {
+  try {
+    return typeof channel?.bufferedAmount === "function"
+      ? Math.max(0, Number(channel.bufferedAmount()) || 0)
+      : 0;
+  } catch {
+    return 0;
+  }
 }
 
 function stopWebRtcFrameLoop(reason = "stopped") {
@@ -1797,21 +1994,58 @@ function stopWebRtcFrameLoop(reason = "stopped") {
 }
 
 async function sendWebRtcFrame(channel, config, frameId) {
-  const snapshot = await captureScreen(config, { timeoutMs: 5000 });
+  const maxBufferedBytes = Number(config.webRtcFrameMaxBufferedBytes || 2 * 1024 * 1024);
+  const bufferedBeforeCapture = dataChannelBufferedAmount(channel);
+  if (bufferedBeforeCapture > maxBufferedBytes) {
+    return {
+      skipped: true,
+      reason: "backpressure_before_capture",
+      bufferedBytes: bufferedBeforeCapture,
+    };
+  }
+
+  const captureStartedAt = Date.now();
+  const snapshot = await captureScreen(config, {
+    timeoutMs: Number(config.webRtcFrameCaptureTimeoutMs || 2500),
+    source: "webrtc",
+  });
+  const bufferedAfterCapture = dataChannelBufferedAmount(channel);
+  if (bufferedAfterCapture > maxBufferedBytes) {
+    return {
+      skipped: true,
+      reason: "backpressure_after_capture",
+      bufferedBytes: bufferedAfterCapture,
+      captureMs: Date.now() - captureStartedAt,
+    };
+  }
+
   const chunkBytes = Math.max(16384, Math.min(262144, Number(config.webRtcFrameChunkBytes || 65536)));
   const totalChunks = Math.ceil(snapshot.buffer.length / chunkBytes);
-  sendJsonDataChannel(channel, {
+  const started = sendJsonDataChannel(channel, {
     kind: "frame-start",
     id: frameId,
     mime: snapshot.mimeType,
     bytes: snapshot.buffer.length,
     chunks: totalChunks,
     screen: snapshot.metadata,
+    sentAt: new Date().toISOString(),
+    bufferedBytes: bufferedAfterCapture,
   });
+  if (started === false) {
+    return { skipped: true, reason: "frame_start_send_failed" };
+  }
+
   for (let index = 0; index < totalChunks; index += 1) {
     const start = index * chunkBytes;
     const chunk = snapshot.buffer.subarray(start, Math.min(snapshot.buffer.length, start + chunkBytes));
-    sendBinaryDataChannel(channel, chunk);
+    const sent = sendBinaryDataChannel(channel, chunk);
+    if (sent === false) {
+      return {
+        skipped: true,
+        reason: "chunk_send_failed",
+        chunk: index,
+      };
+    }
     if (index % 4 === 0) {
       await sleep(0);
     }
@@ -1819,7 +2053,14 @@ async function sendWebRtcFrame(channel, config, frameId) {
   sendJsonDataChannel(channel, {
     kind: "frame-end",
     id: frameId,
+    bufferedBytes: dataChannelBufferedAmount(channel),
   });
+  return {
+    skipped: false,
+    bytes: snapshot.buffer.length,
+    chunks: totalChunks,
+    captureMs: snapshot.metadata.captureMs,
+  };
 }
 
 function startWebRtcFrameLoop(channel, config, requestedFps = null) {
@@ -1829,8 +2070,9 @@ function startWebRtcFrameLoop(channel, config, requestedFps = null) {
     frameId: 0,
   };
   activeWebRtcFrameLoop = loop;
-  const fps = Math.max(1, Math.min(24, Number(requestedFps || config.webRtcFrameFps || 10)));
-  const intervalMs = Math.max(40, Math.round(1000 / fps));
+  const fps = Math.max(1, Math.min(60, Number(requestedFps || config.webRtcFrameFps || 24)));
+  const intervalMs = Math.max(16, Math.round(1000 / fps));
+  let skippedFrames = 0;
   console.log(`[agent] WebRTC direct frame loop starting fps=${fps}`);
   (async () => {
     while (!loop.stopped) {
@@ -1840,7 +2082,15 @@ function startWebRtcFrameLoop(channel, config, requestedFps = null) {
           break;
         }
         loop.frameId += 1;
-        await sendWebRtcFrame(channel, config, loop.frameId);
+        const frameResult = await sendWebRtcFrame(channel, config, loop.frameId);
+        if (frameResult?.skipped) {
+          skippedFrames += 1;
+          if (skippedFrames === 1 || skippedFrames % 30 === 0) {
+            console.warn(`[agent] WebRTC frame skipped (${frameResult.reason}) buffered=${frameResult.bufferedBytes || 0}`);
+          }
+        } else {
+          skippedFrames = 0;
+        }
       } catch (error) {
         try {
           sendJsonDataChannel(channel, {
@@ -1949,6 +2199,12 @@ async function answerWebRtcSession(config, state, session) {
       activeWebRtcFrameChannel = channel;
       channel.onOpen(() => {
         console.log("[agent] WebRTC frame channel open");
+        try {
+          channel.setBufferedAmountLowThreshold?.(Math.min(
+            512 * 1024,
+            Math.max(64 * 1024, Number(config.webRtcFrameMaxBufferedBytes || 2 * 1024 * 1024) / 4)
+          ));
+        } catch {}
       });
       channel.onClosed(() => {
         stopWebRtcFrameLoop("channel closed");
@@ -2030,7 +2286,7 @@ async function answerWebRtcSession(config, state, session) {
   while (!localDescription && Date.now() - startedAt < 5000) {
     await sleep(50);
   }
-  await sleep(1200);
+  await sleep(450);
   if (!localDescription) {
     throw new Error("WebRTC answer localDescription was not generated.");
   }

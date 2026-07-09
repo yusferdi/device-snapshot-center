@@ -128,6 +128,9 @@ if (remoteVersion) {
   if (remoteVersion.features?.webrtc_auto_recovery !== true) {
     failures.push("remote release does not advertise webrtc_auto_recovery");
   }
+  if (remoteVersion.features?.webrtc_low_latency_backpressure !== true) {
+    failures.push("remote release does not advertise webrtc_low_latency_backpressure");
+  }
   if (remoteVersion.features?.mobile_touch_control !== true) {
     failures.push("remote release does not advertise mobile_touch_control");
   }
@@ -148,6 +151,9 @@ if (remoteVersion) {
   }
   if (remoteVersion.features?.session_broker_foundation !== true) {
     failures.push("remote release does not advertise session_broker_foundation");
+  }
+  if (remoteVersion.features?.secure_desktop_bridge !== true) {
+    failures.push("remote release does not advertise secure_desktop_bridge");
   }
   if (remoteVersion.release !== expected.release) {
     console.log(`[verify] remote release label ${remoteVersion.release} differs from auto hash; validating file hashes`);

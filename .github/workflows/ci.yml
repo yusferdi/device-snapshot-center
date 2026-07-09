@@ -61,4 +61,6 @@ jobs:
             /target:exe `
             /out:"$env:TEMP\DeviceSnapshotBroker.exe" `
             /reference:System.ServiceProcess.dll `
+            /reference:System.Drawing.dll `
+            /reference:System.Web.Extensions.dll `
             agent\windows-broker\DeviceSnapshotBroker.cs

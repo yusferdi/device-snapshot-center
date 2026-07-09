@@ -14,7 +14,7 @@ Node.js di proyek ini hanya dipakai untuk agent device yang melakukan outbound p
 
 Proyek ini memakai lisensi [MIT](LICENSE). Baca [SECURITY.md](SECURITY.md) sebelum membuka deployment ke internet dan [CONTRIBUTING.md](CONTRIBUTING.md) sebelum mengirim perubahan. Rencana menuju rilis publik yang aman tersedia di [OPEN_SOURCE_PLAN.md](OPEN_SOURCE_PLAN.md).
 
-Project ini masih dalam fase pre-release. Gunakan pada perangkat yang kamu miliki atau yang memberikan izin eksplisit. Jangan mengandalkan project ini untuk melewati Windows Secure Desktop, UAC, lock screen, sleep, atau hibernate.
+Project ini masih dalam fase pre-release. Gunakan pada perangkat yang kamu miliki atau yang memberikan izin eksplisit. Jangan menurunkan kebijakan Windows untuk memaksa akses Secure Desktop, UAC, lock screen, sleep, atau hibernate; pakai broker/bridge native yang disediakan bila membutuhkan lifecycle dan interaksi secure prompt yang lebih rapi.
 
 ## Struktur
 
@@ -108,8 +108,12 @@ Copy-Item agent\agent.config.example.json agent\agent.config.json
 - `allowPowerControl`: aktifkan display on/off, restart device, sleep/hibernate, dan restart agent dari dashboard
 - `allowWebRtcTransport`: aktifkan WebRTC data channel untuk input/control direct, default `true`
 - `webRtcSignalPollMs`: interval agent mengecek offer WebRTC dari server PHP
-- `webRtcFrameFps`: target FPS untuk direct frame channel saat dashboard memakai metode `WebRTC`, default `10`
-- `webRtcFrameChunkBytes`: ukuran chunk binary frame WebRTC, default `65536`
+- `allowSecureDesktopBridge`: izinkan agent memakai Windows broker bridge untuk capture/klik/pointer saat Secure Desktop aktif, default `true`
+- `secureDesktopBridgeTimeoutMs`: timeout request ke bridge native, default `2500`
+- `webRtcFrameFps`: target FPS untuk direct frame channel saat dashboard memakai metode `WebRTC`, default `24`
+- `webRtcFrameChunkBytes`: ukuran chunk binary frame WebRTC, default `131072`
+- `webRtcFrameMaxBufferedBytes`: batas buffer WebRTC sebelum frame lama dibuang, default `2097152`
+- `webRtcFrameCaptureTimeoutMs`: timeout capture khusus direct frame WebRTC, default `2500`
 - `webRtcIceServers`: daftar STUN/TURN untuk WebRTC; TURN disarankan jika agent/browser berada di NAT ketat
 - `preventSleepWhileRunning`: cegah Windows sleep/display sleep selama agent berjalan; default `false`
 
@@ -165,7 +169,7 @@ cd agent
 .\install-broker-service.ps1 -NodePath "C:\nvm4w\nodejs\node.exe"
 ```
 
-Broker berjalan sebagai LocalSystem tetapi tidak menjalankan Node agent langsung di Session 0. Broker memakai API Windows `WTSEnumerateSessions`, `WTSQueryUserToken`, dan `CreateProcessAsUser` untuk menjaga worker di sesi user aktif. Scheduled Task lama dinonaktifkan saat broker dipasang agar tidak membuat agent duplikat.
+Broker berjalan sebagai LocalSystem tetapi tidak menjalankan Node agent langsung di Session 0. Broker memakai API Windows `WTSEnumerateSessions`, `WTSQueryUserToken`, dan `CreateProcessAsUser` untuk menjaga worker di sesi user aktif. Broker juga menjalankan bridge native per sesi untuk delegasi capture, klik, dan pointer dasar saat Windows berpindah ke Secure Desktop. Scheduled Task lama dinonaktifkan saat broker dipasang agar tidak membuat agent duplikat.
 
 Lihat [agent/windows-broker/README.md](agent/windows-broker/README.md) untuk batasan dan uninstall. Broker ini adalah fondasi arsitektur seperti remote-support app profesional: service menjaga lifecycle, sedangkan worker menangani dashboard/capture/control pada sesi interaktif.
 
@@ -238,6 +242,7 @@ Agent tidak bisa memproses command saat device benar-benar sleep/hibernate karen
 - Upload/download artifact memiliki deadline, sedangkan completion command mencoba ulang secara idempotent saat jaringan terganggu.
 - Metode koneksi dapat dipilih per-device dari dashboard: `Polling`, `Long poll`, atau `Auto`, tanpa restart agent. Agent mulai dengan `Polling`.
 - Metode `WebRTC` tersedia sebagai data channel direct untuk mouse/keyboard saat agent `1.9+` berjalan; jika handshake gagal, input otomatis fallback ke HTTP polling.
+- Agent `1.13+` menambahkan tuning low-latency untuk direct frame WebRTC: FPS lebih tinggi, setup signaling lebih cepat, dan backpressure yang membuang frame lama saat channel tertinggal.
 - Zoom live screen mendukung `Fit`, zoom in, zoom out, dan pan/geser saat zoom > 1; mapping klik dihitung dari stage sebelum transform agar tetap presisi. Pada mobile, tap mengirim klik dan drag satu jari saat zoom melakukan pan.
 - Grid overlay opsional untuk membantu validasi alignment layar dan koordinat klik.
 - Klik mouse jarak jauh melalui action `mouse_click` untuk left-click, double-click, dan right-click, hanya jika `allowRemoteControl` aktif di config agent.
@@ -303,27 +308,27 @@ Fondasi saat ini memulai agent melalui `http-poll`, dengan `http-long-poll` dan 
 
 Dashboard menyimpan `transport_mode` per device dan metode efektif terakhir. `Polling` adalah default. Pilihan `Long poll` akan tetap jatuh ke `Polling` jika runtime server tidak mendukung request panjang.
 
-`WebRTC` sekarang memakai endpoint signaling PHP `api/webrtc.php` dan Node dependency `node-datachannel`. Jalur ini mempercepat input mouse/keyboard melalui data channel direct. Agent `1.11+` juga menambahkan direct frame channel `screen-frame`: saat metode `WebRTC` dan toggle `Live` aktif, browser menerima JPEG frame langsung dari agent tanpa upload artifact, database, atau storage. Browser memberi grace period saat koneksi sementara `disconnected`, mencoba reconnect otomatis, dan tetap fallback ke HTTP. Pada NAT ketat, konfigurasi TURN diperlukan agar WebRTC dapat terhubung stabil.
+`WebRTC` sekarang memakai endpoint signaling PHP `api/webrtc.php` dan Node dependency `node-datachannel`. Jalur ini mempercepat input mouse/keyboard melalui data channel direct. Agent `1.11+` juga menambahkan direct frame channel `screen-frame`: saat metode `WebRTC` dan toggle `Live` aktif, browser menerima JPEG frame langsung dari agent tanpa upload artifact, database, atau storage. Agent `1.13+` menjadikan frame WebRTC lebih live dengan target 20-30 FPS dari dashboard, chunk lebih besar, setup answer lebih cepat, dan backpressure yang membuang frame lama daripada menampilkan gambar basi. Browser memberi grace period saat koneksi sementara `disconnected`, mencoba reconnect otomatis, dan tetap fallback ke HTTP. Pada NAT ketat, konfigurasi TURN diperlukan agar WebRTC dapat terhubung stabil.
 
 Windows UAC dan lock screen memakai Secure Desktop. Worker Node biasa tidak dapat menangkap atau mengontrol desktop tersebut. Agent `1.12+` mendeteksi Session 0/Secure Desktop, menghentikan capture/control sementara dengan error jelas, lalu melanjutkan setelah desktop interaktif tersedia.
 
 Agent `1.12.2+` mengirim status pause terstruktur ketika Secure Desktop atau Session 0 terdeteksi. Dashboard menahan antrean capture sementara, menonaktifkan kontrol, dan melakukan probe berkala sampai frame normal tersedia lagi. WebRTC tetap terhubung selama pause agar stream dapat pulih otomatis. Ini mencegah frame loop macet dan log error berulang tanpa mencoba melewati batas keamanan Windows.
 
-Akses langsung ke tampilan UAC/login screen membutuhkan komponen capture/input native yang ditandatangani dan diaudit secara terpisah. Broker service saat ini menyelesaikan lifecycle dan pemulihan sesi terlebih dahulu; ia tidak menurunkan kebijakan UAC atau mengklaim Secure Desktop sebagai desktop user biasa.
+Agent `1.13+` dapat memakai broker bridge native untuk capture, klik, dan pointer dasar pada input desktop aktif ketika broker service sudah dipasang sebagai Administrator. Ini tidak menurunkan kebijakan UAC dan belum mengaktifkan keyboard credential/logon parity; untuk rilis publik, perlu audit native dan pengujian Windows policy tambahan.
 
 - `APP_AGENT_LONG_POLL_MS=15000`: durasi tunggu request agent; isi `0` untuk memaksa short-poll.
-- `APP_LIVE_CAPTURE_INTERVAL_MS=1000`: interval default request frame live; mode Burst menurunkannya otomatis.
-- `APP_LIVE_STATUS_INTERVAL_MS=650`: interval default refresh status live.
+- `APP_LIVE_CAPTURE_INTERVAL_MS=650`: interval default request frame live; mode Burst menurunkannya otomatis.
+- `APP_LIVE_STATUS_INTERVAL_MS=500`: interval default refresh status live.
 - `APP_LIVE_FRAME_RETENTION=12`: jumlah frame screenshot live terbaru yang disimpan per device.
-- `APP_AGENT_POLL_PROBE_MS=60`: ritme server memeriksa command selama long-poll.
+- `APP_AGENT_POLL_PROBE_MS=35`: ritme server memeriksa command selama long-poll.
 - `APP_AGENT_MODE_RECHECK_MS=1000`: interval pemeriksaan perubahan metode koneksi saat long-poll.
 - `APP_AGENT_LONG_POLL_ALLOW_CLI_SERVER=false`: melindungi PHP built-in server yang single-worker agar dashboard lokal tidak tertahan.
 - `APP_IDLE_STATUS_INTERVAL_MS=5000`: heartbeat status dashboard saat Live tidak aktif.
 - `APP_AGENT_ONLINE_WINDOW_SECONDS=60`: batas usia heartbeat agar device dianggap aktif.
 - `APP_LIVE_ACTIVITY_TTL_SECONDS=12`: berapa lama profil polling aktif dipertahankan setelah aktivitas dashboard.
-- `APP_AGENT_POLL_IDLE_MS=350`: ritme polling saat tidak ada sesi live.
-- `APP_AGENT_POLL_ECO_MS=120`, `APP_AGENT_POLL_FLOW_MS=45`, `APP_AGENT_POLL_BURST_MS=15`: ritme polling adaptif saat sesi live.
-- `APP_POINTER_BATCH_MS=24`: interval browser mengelompokkan pointer move.
+- `APP_AGENT_POLL_IDLE_MS=300`: ritme polling saat tidak ada sesi live.
+- `APP_AGENT_POLL_ECO_MS=90`, `APP_AGENT_POLL_FLOW_MS=25`, `APP_AGENT_POLL_BURST_MS=15`: ritme polling adaptif saat sesi live.
+- `APP_POINTER_BATCH_MS=12`: interval browser mengelompokkan pointer move.
 - `APP_POINTER_MAX_EVENTS=64`: batas event per batch.
 - `APP_POINTER_RELEASE_TIMEOUT_MS=2500`: watchdog pelepas tombol mouse.
 - `APP_POINTER_COMMAND_TTL_SECONDS=3`: membuang event pointer live yang sudah basi sebelum agent mengambilnya.

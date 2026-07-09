@@ -7,29 +7,29 @@
   const apiUrl = root.dataset.liveApi;
   const webrtcApiUrl = root.dataset.webrtcApi;
   const csrfToken = root.dataset.csrfToken;
-  const defaultCaptureIntervalMs = Math.max(400, Number(root.dataset.captureInterval || 1000));
-  const defaultStatusIntervalMs = Math.max(300, Number(root.dataset.statusInterval || 650));
+  const defaultCaptureIntervalMs = Math.max(160, Number(root.dataset.captureInterval || 650));
+  const defaultStatusIntervalMs = Math.max(200, Number(root.dataset.statusInterval || 500));
   const idleStatusIntervalMs = Math.max(2000, Number(root.dataset.idleStatusInterval || 5000));
-  const defaultPointerBatchMs = Math.max(12, Number(root.dataset.pointerBatch || 24));
+  const defaultPointerBatchMs = Math.max(8, Number(root.dataset.pointerBatch || 12));
   const pointerMaxEvents = Math.max(4, Number(root.dataset.pointerMaxEvents || 64));
   const wheelPixelPerLine = Math.max(4, Number(root.dataset.wheelPixelPerLine || 6));
   const wheelPageLines = Math.max(3, Number(root.dataset.wheelPageLines || 24));
   const wheelMaxLines = Math.max(3, Number(root.dataset.wheelMaxLines || 120));
   const speedProfiles = {
     eco: {
-      capture: Math.max(2800, defaultCaptureIntervalMs + 1800),
-      status: Math.max(1500, defaultStatusIntervalMs + 850),
-      pointer: Math.max(64, defaultPointerBatchMs * 2),
+      capture: Math.max(1200, defaultCaptureIntervalMs + 600),
+      status: Math.max(1000, defaultStatusIntervalMs + 500),
+      pointer: Math.max(36, defaultPointerBatchMs * 2),
     },
     flow: {
-      capture: defaultCaptureIntervalMs,
-      status: defaultStatusIntervalMs,
+      capture: Math.min(defaultCaptureIntervalMs, 650),
+      status: Math.min(defaultStatusIntervalMs, 500),
       pointer: defaultPointerBatchMs,
     },
     burst: {
-      capture: Math.max(240, Math.min(420, Math.round(defaultCaptureIntervalMs / 3))),
-      status: Math.max(240, Math.min(360, Math.round(defaultStatusIntervalMs / 2))),
-      pointer: 12,
+      capture: Math.max(120, Math.min(240, Math.round(defaultCaptureIntervalMs / 4))),
+      status: Math.max(180, Math.min(300, Math.round(defaultStatusIntervalMs / 2))),
+      pointer: 8,
     },
   };
 
@@ -113,6 +113,9 @@
   let webRtcFrameState = "idle";
   let webRtcFrameAssembly = null;
   let webRtcFrameObjectUrl = "";
+  let webRtcLastFrameAt = 0;
+  let webRtcLastRenderedFrameId = 0;
+  let webRtcDroppedFrames = 0;
   let webRtcMessageId = 0;
   let touchIndicatorTimer = null;
   let captureBlockedUntil = 0;
@@ -535,6 +538,9 @@
     webRtcState = "idle";
     webRtcFrameState = "idle";
     webRtcFrameAssembly = null;
+    webRtcLastFrameAt = 0;
+    webRtcLastRenderedFrameId = 0;
+    webRtcDroppedFrames = 0;
     webRtcClosing = false;
   }
 
@@ -543,7 +549,7 @@
       return Promise.resolve();
     }
     return new Promise((resolve) => {
-      const timeout = window.setTimeout(resolve, 2500);
+      const timeout = window.setTimeout(resolve, 900);
       peer.addEventListener("icegatheringstatechange", () => {
         if (peer.iceGatheringState === "complete") {
           clearTimeout(timeout);
@@ -597,7 +603,7 @@
       if (["failed", "closed", "expired"].includes(String(data.status))) {
         throw new Error(data.error || `WebRTC ${data.status}`);
       }
-      webRtcAnswerTimer = window.setTimeout(() => pollWebRtcAnswer(sessionUid, generation), 650);
+      webRtcAnswerTimer = window.setTimeout(() => pollWebRtcAnswer(sessionUid, generation), 250);
     } catch (error) {
       closeWebRtcSession("failed");
       setStatus(error.message);
@@ -613,6 +619,16 @@
     return true;
   }
 
+  function webRtcFrameFpsForSpeed() {
+    if (activeSpeed === "burst") {
+      return 30;
+    }
+    if (activeSpeed === "eco") {
+      return 8;
+    }
+    return 20;
+  }
+
   function startWebRtcFrames() {
     if (
       !webRtcIsRequested()
@@ -621,7 +637,7 @@
     ) {
       return;
     }
-    if (sendWebRtcFrameControl("start", { fps: activeSpeed === "burst" ? 16 : activeSpeed === "eco" ? 4 : 10 })) {
+    if (sendWebRtcFrameControl("start", { fps: webRtcFrameFpsForSpeed() })) {
       webRtcFrameState = "streaming";
       setStatus("WebRTC direct frames aktif", { detail: true });
     }
@@ -652,12 +668,17 @@
         return;
       }
       if (message.kind === "frame-start") {
+        if (Number(message.id || 0) <= webRtcLastRenderedFrameId) {
+          webRtcFrameAssembly = null;
+          return;
+        }
         webRtcFrameAssembly = {
           id: message.id,
           mime: message.mime || "image/jpeg",
           screen: message.screen || null,
           chunks: [],
           expectedChunks: Number(message.chunks || 0),
+          startedAt: performance.now(),
         };
       } else if (message.kind === "frame-end" && webRtcFrameAssembly?.id === message.id) {
         if (
@@ -665,7 +686,12 @@
           && webRtcFrameAssembly.chunks.length !== webRtcFrameAssembly.expectedChunks
         ) {
           webRtcFrameAssembly = null;
+          webRtcDroppedFrames += 1;
           setStatus("Frame WebRTC tidak lengkap; meminta frame berikutnya", { detail: true });
+          return;
+        }
+        if (Number(webRtcFrameAssembly.id || 0) <= webRtcLastRenderedFrameId) {
+          webRtcFrameAssembly = null;
           return;
         }
         const blob = new Blob(webRtcFrameAssembly.chunks, { type: webRtcFrameAssembly.mime });
@@ -716,7 +742,9 @@
       });
       const frameChannel = peer.createDataChannel("screen-frame", {
         ordered: true,
+        maxPacketLifeTime: 180,
       });
+      frameChannel.binaryType = "arraybuffer";
       webRtcPeer = peer;
       webRtcChannel = channel;
       webRtcFrameChannel = frameChannel;
@@ -982,13 +1010,25 @@
     if (!frame?.blob) {
       return;
     }
+    const frameId = Number(frame.id || 0);
+    if (frameId > 0 && frameId <= webRtcLastRenderedFrameId) {
+      return;
+    }
     const url = URL.createObjectURL(frame.blob);
     try {
       const loadedImage = await loadFrameImage(url);
+      if (frameId > 0 && frameId <= webRtcLastRenderedFrameId) {
+        URL.revokeObjectURL(url);
+        return;
+      }
       if (webRtcFrameObjectUrl) {
         URL.revokeObjectURL(webRtcFrameObjectUrl);
       }
       webRtcFrameObjectUrl = url;
+      if (frameId > 0) {
+        webRtcLastRenderedFrameId = frameId;
+      }
+      webRtcLastFrameAt = performance.now();
       latestFrameId = `rtc-${frame.id}`;
       screen.src = url;
       screen.dataset.frameId = String(latestFrameId);
@@ -1075,7 +1115,12 @@
     statusInFlight = true;
     try {
       const data = await postLive("status");
-      await renderFrame(data.frame);
+      const webRtcFrameIsFresh = webRtcIsRequested()
+        && webRtcLastFrameAt > 0
+        && performance.now() - webRtcLastFrameAt < 2500;
+      if (!webRtcFrameIsFresh) {
+        await renderFrame(data.frame);
+      }
       setQueue(data);
       setTransport(data);
       setCapabilities(data);
