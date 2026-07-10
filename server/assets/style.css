@@ -828,34 +828,48 @@ label:has(> select)::after {
 }
 
 .live-viewer.is-focus-mode .live-viewer-bar {
-  top: 10px;
-  right: auto;
+  top: 50%;
+  right: 12px;
   bottom: auto;
-  left: 50%;
-  width: min(760px, calc(100% - 20px));
+  left: auto;
+  width: min(244px, calc(100% - 24px));
+  max-height: calc(100dvh - 48px);
   min-height: 44px;
   border: 1px solid rgb(255 255 255 / 12%);
   border-radius: 8px;
-  padding: 6px 8px;
+  padding: 8px;
   background: rgb(2 6 23 / 62%);
   box-shadow: 0 10px 30px rgb(0 0 0 / 26%);
   opacity: .12;
+  overflow: auto;
   flex-wrap: wrap;
-  transform: translate(-50%, -4px);
+  pointer-events: none;
+  transform: translate(6px, -50%);
 }
 
 .live-viewer.is-focus-mode:hover .live-viewer-bar,
 .live-viewer.is-focus-mode:focus-within .live-viewer-bar {
   opacity: .94;
-  transform: translate(-50%, 0);
+  transform: translate(0, -50%);
 }
 
 .live-viewer.is-focus-mode .live-status {
-  flex: 1 1 180px;
-  max-width: 240px;
+  flex: 1 1 100%;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  pointer-events: none;
+}
+
+.live-viewer.is-focus-mode .live-view-actions,
+.live-viewer.is-focus-mode .live-view-actions * {
+  pointer-events: auto;
+}
+
+.live-viewer.is-focus-mode .live-view-actions {
+  width: 100%;
+  justify-content: flex-start;
 }
 
 .live-status {
@@ -1700,9 +1714,18 @@ pre {
 
   .live-viewer.is-focus-mode .live-viewer-bar {
     position: absolute;
-    top: 8px;
+    top: 50%;
+    right: 8px;
     bottom: auto;
-    width: calc(100% - 16px);
+    left: auto;
+    width: min(184px, calc(100% - 16px));
+    max-height: calc(100dvh - 24px);
+    transform: translate(6px, -50%);
+  }
+
+  .live-viewer.is-focus-mode:hover .live-viewer-bar,
+  .live-viewer.is-focus-mode:focus-within .live-viewer-bar {
+    transform: translate(0, -50%);
   }
 
   .live-status {

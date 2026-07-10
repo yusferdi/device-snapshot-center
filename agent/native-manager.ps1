@@ -492,10 +492,29 @@ $ColorBlueSoft = [System.Drawing.Color]::FromArgb(232, 240, 255)
 $form = New-Object System.Windows.Forms.Form
 $form.Text = "Device Snapshot Agent Manager"
 $form.StartPosition = "CenterScreen"
-$form.MinimumSize = New-Object System.Drawing.Size(1040, 720)
-$form.Size = New-Object System.Drawing.Size(1180, 820)
+$form.FormBorderStyle = "Sizable"
+$form.ControlBox = $true
+$form.MinimizeBox = $true
+$form.MaximizeBox = $true
+$form.AutoScaleMode = "Dpi"
+$form.AutoScroll = $true
+$workingArea = [System.Windows.Forms.Screen]::FromPoint([System.Windows.Forms.Cursor]::Position).WorkingArea
+$minWidth = [Math]::Min(860, [Math]::Max(680, $workingArea.Width - 48))
+$minHeight = [Math]::Min(620, [Math]::Max(500, $workingArea.Height - 48))
+$targetWidth = [Math]::Min(1180, [Math]::Max($minWidth, $workingArea.Width - 80))
+$targetHeight = [Math]::Min(820, [Math]::Max($minHeight, $workingArea.Height - 80))
+$form.MinimumSize = New-Object System.Drawing.Size($minWidth, $minHeight)
+$form.Size = New-Object System.Drawing.Size($targetWidth, $targetHeight)
 $form.BackColor = $ColorCanvas
 $form.Font = New-Object System.Drawing.Font("Segoe UI", 9)
+$form.Add_Shown({
+    $area = [System.Windows.Forms.Screen]::FromControl($form).WorkingArea
+    if ($form.Top -lt $area.Top) { $form.Top = $area.Top + 8 }
+    if ($form.Left -lt $area.Left) { $form.Left = $area.Left + 8 }
+    if ($form.Bottom -gt $area.Bottom) { $form.Top = [Math]::Max($area.Top + 8, $area.Bottom - $form.Height - 8) }
+    if ($form.Right -gt $area.Right) { $form.Left = [Math]::Max($area.Left + 8, $area.Right - $form.Width - 8) }
+    $form.Activate()
+})
 
 $root = New-Object System.Windows.Forms.TableLayoutPanel
 $root.Dock = "Fill"

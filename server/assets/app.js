@@ -1316,6 +1316,9 @@
 
   function toggleFullscreen() {
     focusModeActive = !focusModeActive;
+    if (focusModeActive && liveZoom !== 1) {
+      setLiveZoom(1);
+    }
     updateFullscreenState();
     stage?.focus({ preventScroll: true });
     setStatus(focusModeActive ? "Focus view aktif" : "Focus view nonaktif");
