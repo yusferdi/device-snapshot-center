@@ -12,11 +12,13 @@ It solves these lifecycle problems:
 
 The broker does not disable UAC, Windows Security, or Secure Desktop. The bridge attempts to use the current Windows input desktop as LocalSystem, so UAC-style secure prompts can keep rendering and accept basic pointer interaction without weakening Windows policy. Keyboard credential entry and full lock-screen parity still require a separately reviewed native implementation.
 
-Install from an elevated PowerShell:
+Install from an elevated PowerShell with a per-process execution-policy bypass:
 
 ```powershell
-.\install-broker-service.ps1 -NodePath "C:\nvm4w\nodejs\node.exe"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\install-broker-service.ps1" -NodePath "C:\nvm4w\nodejs\node.exe"
 ```
+
+You can also run `..\Install Device Snapshot Broker.cmd`, which opens an Administrator prompt for the installer.
 
 Uninstall and optionally return to the legacy Scheduled Task:
 

@@ -166,8 +166,10 @@ Untuk startup unattended yang lebih tahan terhadap sign-in, unlock, fast user sw
 
 ```powershell
 cd agent
-.\install-broker-service.ps1 -NodePath "C:\nvm4w\nodejs\node.exe"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\install-broker-service.ps1" -NodePath "C:\nvm4w\nodejs\node.exe"
 ```
+
+Atau jalankan `agent\Install Device Snapshot Broker.cmd`; launcher ini membuka UAC Administrator dan memakai execution-policy bypass hanya untuk proses installer.
 
 Broker berjalan sebagai LocalSystem tetapi tidak menjalankan Node agent langsung di Session 0. Broker memakai API Windows `WTSEnumerateSessions`, `WTSQueryUserToken`, dan `CreateProcessAsUser` untuk menjaga worker di sesi user aktif. Broker juga menjalankan bridge native per sesi untuk delegasi capture, klik, dan pointer dasar saat Windows berpindah ke Secure Desktop. Scheduled Task lama dinonaktifkan saat broker dipasang agar tidak membuat agent duplikat.
 
