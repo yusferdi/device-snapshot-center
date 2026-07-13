@@ -10,7 +10,7 @@ import robot from "robotjs";
 import screenshotDesktop from "screenshot-desktop";
 
 const execFileAsync = promisify(execFile);
-const AGENT_VERSION = "1.13.0";
+const AGENT_VERSION = "1.13.1";
 const AGENT_BOOT_ID = crypto.randomUUID();
 const AGENT_BOOT_STARTED_AT = Date.now();
 const INSTANCE_LOCK_PATH = path.resolve("agent.instance.lock");
@@ -703,11 +703,14 @@ let lastDesktopPauseLogAt = 0;
 class DesktopUnavailableError extends Error {
   constructor(operation, desktop) {
     const reason = desktop?.reason || "desktop interaktif tidak tersedia";
-    super(`${operation} paused: ${reason}. Agent akan melanjutkan otomatis setelah desktop interaktif tersedia.`);
+    const bridgeHint = desktop?.bridgeError
+      ? ` Bridge belum siap: ${desktop.bridgeError}`
+      : "";
+    super(`${operation} paused: ${reason}.${bridgeHint} Agent akan melanjutkan otomatis setelah desktop interaktif tersedia.`);
     this.name = "DesktopUnavailableError";
     this.code = "DESKTOP_UNAVAILABLE";
     this.desktop = desktop || null;
-    this.retryAfterMs = desktop?.sessionId === 0 ? 5000 : 1500;
+    this.retryAfterMs = desktop?.sessionId === 0 || desktop?.bridgeError ? 5000 : 1500;
   }
 }
 
@@ -815,10 +818,39 @@ function canUseSecureDesktopBridge(config, desktop) {
     && secureDesktopBridgePipePath(desktop.sessionId) !== "";
 }
 
+function secureDesktopBridgeError(message, cause = null) {
+  const error = new Error(message);
+  error.name = "SecureDesktopBridgeUnavailableError";
+  error.code = "SECURE_DESKTOP_BRIDGE_UNAVAILABLE";
+  if (cause) {
+    error.cause = cause;
+  }
+  return error;
+}
+
+function describeSecureDesktopBridgeError(error, desktop) {
+  const sessionId = Number(desktop?.sessionId);
+  const raw = String(error?.message || "");
+  if (error?.code === "ENOENT" || /ENOENT|not found|cannot find/i.test(raw)) {
+    return `broker bridge belum berjalan untuk Session ${Number.isFinite(sessionId) ? sessionId : "aktif"}. Reinstall/restart DeviceSnapshotBroker sebagai Administrator.`;
+  }
+  if (/timed out/i.test(raw)) {
+    return `broker bridge tidak merespons untuk Session ${Number.isFinite(sessionId) ? sessionId : "aktif"}. Restart DeviceSnapshotBroker.`;
+  }
+  return raw.replace(/\\\\\.\\pipe\\DeviceSnapshotSecureBridge-\d+/g, "secure desktop bridge pipe");
+}
+
+function desktopUnavailableFromBridge(operation, desktop, bridgeError) {
+  return new DesktopUnavailableError(operation, {
+    ...desktop,
+    bridgeError: describeSecureDesktopBridgeError(bridgeError, desktop),
+  });
+}
+
 function secureDesktopBridgeRequest(config, desktop, payload) {
   const pipePath = secureDesktopBridgePipePath(desktop?.sessionId);
   if (!pipePath) {
-    return Promise.reject(new Error("Secure desktop bridge pipe is not available for this session."));
+    return Promise.reject(secureDesktopBridgeError("Secure desktop bridge pipe is not available for this session."));
   }
 
   const timeoutMs = Math.max(500, Number(config.secureDesktopBridgeTimeoutMs || 2500));
@@ -840,7 +872,7 @@ function secureDesktopBridgeRequest(config, desktop, payload) {
       }
     };
     const timer = setTimeout(
-      () => finish(new Error(`Secure desktop bridge timed out after ${timeoutMs}ms.`)),
+      () => finish(secureDesktopBridgeError(`Secure desktop bridge timed out after ${timeoutMs}ms.`)),
       timeoutMs
     );
 
@@ -858,20 +890,20 @@ function secureDesktopBridgeRequest(config, desktop, payload) {
       try {
         const response = JSON.parse(line || "{}");
         if (response.ok === false) {
-          finish(new Error(response.error || "Secure desktop bridge request failed."));
+          finish(secureDesktopBridgeError(response.error || "Secure desktop bridge request failed."));
           return;
         }
         finish(null, response);
       } catch (error) {
-        finish(new Error(`Invalid secure desktop bridge response: ${error.message}`));
+        finish(secureDesktopBridgeError(`Invalid secure desktop bridge response: ${error.message}`, error));
       }
     });
     socket.on("error", (error) => {
-      finish(new Error(`Secure desktop bridge unavailable: ${error.message}`));
+      finish(secureDesktopBridgeError(`Secure desktop bridge unavailable: ${error.message}`, error));
     });
     socket.on("close", () => {
       if (!settled) {
-        finish(new Error("Secure desktop bridge closed before responding."));
+        finish(secureDesktopBridgeError("Secure desktop bridge closed before responding."));
       }
     });
   });
@@ -925,10 +957,7 @@ async function captureScreen(config, payload) {
     try {
       return await captureWithSecureDesktopBridge(config, payload, desktop);
     } catch (bridgeError) {
-      throw new DesktopUnavailableError("Screen capture", {
-        ...desktop,
-        bridgeError: bridgeError.message,
-      });
+      throw desktopUnavailableFromBridge("Screen capture", desktop, bridgeError);
     }
   }
 
@@ -1078,13 +1107,18 @@ async function mouseClick(config, payload) {
     const button = ["left", "right", "middle"].includes(String(payload?.button))
       ? String(payload.button)
       : "left";
-    const result = await secureDesktopBridgeRequest(config, desktop, {
-      action: "click",
-      x,
-      y,
-      button,
-      double: Boolean(payload?.double),
-    });
+    let result;
+    try {
+      result = await secureDesktopBridgeRequest(config, desktop, {
+        action: "click",
+        x,
+        y,
+        button,
+        double: Boolean(payload?.double),
+      });
+    } catch (bridgeError) {
+      throw desktopUnavailableFromBridge("Remote mouse", desktop, bridgeError);
+    }
     return {
       ...result,
       bridge: "secure-desktop",
@@ -1175,18 +1209,23 @@ async function mouseInput(config, payload) {
     if (!canUseSecureDesktopBridge(config, desktop)) {
       throw new DesktopUnavailableError("Remote pointer", desktop);
     }
-    const result = await secureDesktopBridgeRequest(config, desktop, {
-      action: "pointer",
-      events: events.map((event) => ({
-        type: String(event?.type || "").toLowerCase(),
-        button: ["left", "right", "middle"].includes(String(event?.button)) ? String(event.button) : "left",
-        x: clampInteger(event?.x, 0, 20000, 0),
-        y: clampInteger(event?.y, 0, 20000, 0),
-        deltaX: clampInteger(event?.deltaX, -120, 120, 0),
-        deltaY: clampInteger(event?.deltaY, -120, 120, 0),
-        sequence: clampInteger(event?.sequence, 0, Number.MAX_SAFE_INTEGER, 0),
-      })),
-    });
+    let result;
+    try {
+      result = await secureDesktopBridgeRequest(config, desktop, {
+        action: "pointer",
+        events: events.map((event) => ({
+          type: String(event?.type || "").toLowerCase(),
+          button: ["left", "right", "middle"].includes(String(event?.button)) ? String(event.button) : "left",
+          x: clampInteger(event?.x, 0, 20000, 0),
+          y: clampInteger(event?.y, 0, 20000, 0),
+          deltaX: clampInteger(event?.deltaX, -120, 120, 0),
+          deltaY: clampInteger(event?.deltaY, -120, 120, 0),
+          sequence: clampInteger(event?.sequence, 0, Number.MAX_SAFE_INTEGER, 0),
+        })),
+      });
+    } catch (bridgeError) {
+      throw desktopUnavailableFromBridge("Remote pointer", desktop, bridgeError);
+    }
     return {
       ...result,
       bridge: "secure-desktop",

@@ -343,6 +343,9 @@
 
   function desktopBlockMessage(block) {
     const desktop = block?.desktop || {};
+    if (desktop.bridgeError) {
+      return `Secure Desktop aktif, tetapi bridge native belum siap. ${desktop.bridgeError}`;
+    }
     if (Number(desktop.sessionId) === 0) {
       return "Agent berjalan di Session 0. Jalankan melalui startup interaktif setelah sign-in.";
     }

@@ -13,6 +13,7 @@ Notable changes are documented here.
 - Native Windows session broker foundation that relaunches the Node worker in the active interactive session.
 - Secure Desktop native bridge path for guarded capture, click, and pointer delegation when the broker service is installed.
 - Low-latency WebRTC frame backpressure so stale frames are dropped instead of queued.
+- Clear Secure Desktop bridge-unavailable messaging when the installed broker service is stale or not yet restarted.
 
 ### Changed
 
