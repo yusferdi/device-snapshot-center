@@ -514,6 +514,8 @@ namespace DeviceSnapshotBroker
                         return Click(request);
                     case "pointer":
                         return Pointer(request);
+                    case "keyboard":
+                        return Keyboard(request);
                     default:
                         return Fail("Unsupported bridge action: " + action);
                 }
@@ -615,6 +617,123 @@ namespace DeviceSnapshotBroker
                     { "screenSize", ScreenInfo() },
                 });
             });
+        }
+
+        private Dictionary<string, object> Keyboard(Dictionary<string, object> request)
+        {
+            return OnInputDesktop(_ =>
+            {
+                string kind = Value<string>(request, "kind", "key").ToLowerInvariant();
+                if (kind == "text")
+                {
+                    string text = Value<string>(request, "text", "");
+                    if (string.IsNullOrEmpty(text) || text.Length > 512)
+                    {
+                        return Fail("text is required and must not exceed 512 characters");
+                    }
+                    foreach (char character in text) TypeCharacter(character);
+                }
+                else
+                {
+                    string key = Value<string>(request, "key", "").ToLowerInvariant();
+                    byte virtualKey = VirtualKey(key);
+                    if (virtualKey == 0) return Fail("Unsupported keyboard key: " + key);
+                    string state = Value<string>(request, "state", "").ToLowerInvariant();
+                    if (kind == "state")
+                    {
+                        if (state != "down" && state != "up") return Fail("state must be down or up");
+                        KeyEvent(virtualKey, state == "down");
+                    }
+                    else if (kind == "key")
+                    {
+                        var modifiers = request.ContainsKey("modifiers") ? request["modifiers"] as ArrayList : null;
+                        var held = new List<byte>();
+                        if (modifiers != null)
+                        {
+                            foreach (object value in modifiers)
+                            {
+                                byte modifier = VirtualKey(Convert.ToString(value).ToLowerInvariant());
+                                if (modifier != 0 && !held.Contains(modifier))
+                                {
+                                    KeyEvent(modifier, true);
+                                    held.Add(modifier);
+                                }
+                            }
+                        }
+                        KeyEvent(virtualKey, true);
+                        KeyEvent(virtualKey, false);
+                        held.Reverse();
+                        foreach (byte modifier in held) KeyEvent(modifier, false);
+                    }
+                    else
+                    {
+                        return Fail("kind must be text, key, or state");
+                    }
+                }
+                return Ok(new Dictionary<string, object>
+                {
+                    { "kind", kind },
+                    { "desktop", DesktopName() },
+                    { "appliedAt", DateTime.UtcNow.ToString("o") },
+                });
+            });
+        }
+
+        private void TypeCharacter(char character)
+        {
+            short mapping = NativeMethods.VkKeyScan(character);
+            if (mapping == -1) throw new InvalidOperationException("Character is not available in the active keyboard layout.");
+            byte key = (byte)(mapping & 0xff);
+            byte shifts = (byte)((mapping >> 8) & 0xff);
+            var held = new List<byte>();
+            if ((shifts & 1) != 0) held.Add(NativeMethods.VK_SHIFT);
+            if ((shifts & 2) != 0) held.Add(NativeMethods.VK_CONTROL);
+            if ((shifts & 4) != 0) held.Add(NativeMethods.VK_MENU);
+            foreach (byte modifier in held) KeyEvent(modifier, true);
+            KeyEvent(key, true);
+            KeyEvent(key, false);
+            held.Reverse();
+            foreach (byte modifier in held) KeyEvent(modifier, false);
+        }
+
+        private void KeyEvent(byte key, bool down)
+        {
+            NativeMethods.keybd_event(key, 0, down ? 0u : NativeMethods.KEYEVENTF_KEYUP, UIntPtr.Zero);
+        }
+
+        private byte VirtualKey(string key)
+        {
+            if (key.Length == 1)
+            {
+                char value = char.ToUpperInvariant(key[0]);
+                if ((value >= 'A' && value <= 'Z') || (value >= '0' && value <= '9')) return (byte)value;
+            }
+            if (key.StartsWith("f"))
+            {
+                int number;
+                if (int.TryParse(key.Substring(1), out number) && number >= 1 && number <= 24)
+                    return (byte)(NativeMethods.VK_F1 + number - 1);
+            }
+            var keys = new Dictionary<string, byte>
+            {
+                { "backspace", 0x08 }, { "tab", 0x09 }, { "enter", 0x0D }, { "shift", NativeMethods.VK_SHIFT },
+                { "control", NativeMethods.VK_CONTROL }, { "alt", NativeMethods.VK_MENU }, { "capslock", 0x14 },
+                { "escape", 0x1B }, { "space", 0x20 }, { "pageup", 0x21 }, { "pagedown", 0x22 },
+                { "end", 0x23 }, { "home", 0x24 }, { "left", 0x25 }, { "up", 0x26 },
+                { "right", 0x27 }, { "down", 0x28 }, { "printscreen", 0x2C }, { "insert", 0x2D },
+                { "delete", 0x2E }, { "command", 0x5B }, { "menu", 0x5D }, { "numpad_lock", 0x90 },
+                { ";", 0xBA }, { "=", 0xBB }, { ",", 0xBC }, { "-", 0xBD }, { ".", 0xBE },
+                { "/", 0xBF }, { "`", 0xC0 }, { "[", 0xDB }, { "\\", 0xDC }, { "]", 0xDD }, { "'", 0xDE },
+                { "numpad_0", 0x60 }, { "numpad_1", 0x61 }, { "numpad_2", 0x62 }, { "numpad_3", 0x63 },
+                { "numpad_4", 0x64 }, { "numpad_5", 0x65 }, { "numpad_6", 0x66 }, { "numpad_7", 0x67 },
+                { "numpad_8", 0x68 }, { "numpad_9", 0x69 }, { "numpad_*", 0x6A }, { "numpad_+", 0x6B },
+                { "numpad_-", 0x6D }, { "numpad_.", 0x6E }, { "numpad_/", 0x6F },
+                { "audio_mute", 0xAD }, { "audio_vol_down", 0xAE }, { "audio_vol_up", 0xAF },
+                { "audio_next", 0xB0 }, { "audio_prev", 0xB1 }, { "audio_stop", 0xB2 }, { "audio_play", 0xB3 },
+                { "audio_pause", 0xB3 }
+            };
+            byte result;
+            return keys.TryGetValue(key, out result) ? result : (byte)0;
         }
 
         private T OnInputDesktop<T>(Func<IntPtr, T> action)
@@ -830,6 +949,11 @@ namespace DeviceSnapshotBroker
         internal const uint MOUSEEVENTF_MIDDLEUP = 0x0040;
         internal const uint MOUSEEVENTF_WHEEL = 0x0800;
         internal const int ERROR_BUSY = 170;
+        internal const uint KEYEVENTF_KEYUP = 0x0002;
+        internal const byte VK_SHIFT = 0x10;
+        internal const byte VK_CONTROL = 0x11;
+        internal const byte VK_MENU = 0x12;
+        internal const byte VK_F1 = 0x70;
         private static readonly IntPtr WTS_CURRENT_SERVER_HANDLE = IntPtr.Zero;
 
         internal enum SECURITY_IMPERSONATION_LEVEL
@@ -1003,6 +1127,12 @@ namespace DeviceSnapshotBroker
 
         [DllImport("user32.dll")]
         internal static extern void mouse_event(uint flags, int dx, int dy, int data, UIntPtr extraInfo);
+
+        [DllImport("user32.dll")]
+        internal static extern void keybd_event(byte virtualKey, byte scanCode, uint flags, UIntPtr extraInfo);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        internal static extern short VkKeyScan(char character);
 
         internal static int FindActiveSessionId()
         {

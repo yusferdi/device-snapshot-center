@@ -10,7 +10,7 @@ import robot from "robotjs";
 import screenshotDesktop from "screenshot-desktop";
 
 const execFileAsync = promisify(execFile);
-const AGENT_VERSION = "1.13.1";
+const AGENT_VERSION = "1.13.2";
 const AGENT_BOOT_ID = crypto.randomUUID();
 const AGENT_BOOT_STARTED_AT = Date.now();
 const INSTANCE_LOCK_PATH = path.resolve("agent.instance.lock");
@@ -1388,14 +1388,25 @@ async function keyboardInput(config, payload) {
     throw new Error("Remote keyboard input is disabled in agent.config.json.");
   }
 
-  await requireInteractiveDesktop("Remote keyboard");
+  const desktop = await getDesktopState();
   const kind = String(payload?.kind || "key").toLowerCase();
   if (kind === "text") {
     const text = String(payload?.text || "");
     if (!text || text.length > 512 || /[\u0000-\u001f\u007f]/.test(text)) {
       throw new Error("payload.text is invalid.");
     }
-    robot.typeString(text);
+    if (!desktop.interactive) {
+      if (!canUseSecureDesktopBridge(config, desktop)) {
+        throw new DesktopUnavailableError("Remote keyboard", desktop);
+      }
+      try {
+        await secureDesktopBridgeRequest(config, desktop, { action: "keyboard", kind: "text", text });
+      } catch (bridgeError) {
+        throw desktopUnavailableFromBridge("Remote keyboard", desktop, bridgeError);
+      }
+    } else {
+      robot.typeString(text);
+    }
     return {
       kind: "text",
       length: text.length,
@@ -1413,7 +1424,18 @@ async function keyboardInput(config, payload) {
     throw new Error("Ctrl+Alt+Delete is not supported.");
   }
 
-  robot.keyTap(key, modifiers.length ? modifiers : undefined);
+  if (!desktop.interactive) {
+    if (!canUseSecureDesktopBridge(config, desktop)) {
+      throw new DesktopUnavailableError("Remote keyboard", desktop);
+    }
+    try {
+      await secureDesktopBridgeRequest(config, desktop, { action: "keyboard", kind: "key", key, modifiers });
+    } catch (bridgeError) {
+      throw desktopUnavailableFromBridge("Remote keyboard", desktop, bridgeError);
+    }
+  } else {
+    robot.keyTap(key, modifiers.length ? modifiers : undefined);
+  }
   return {
     kind: "key",
     key,
@@ -1556,7 +1578,7 @@ async function keyboardState(config, payload) {
     throw new Error("Remote keyboard input is disabled in agent.config.json.");
   }
 
-  await requireInteractiveDesktop("Remote keyboard");
+  const desktop = await getDesktopState();
   const key = normalizeRobotKey(payload?.key);
   const state = String(payload?.state || "").toLowerCase();
   if (!["down", "up"].includes(state)) {
@@ -1564,6 +1586,29 @@ async function keyboardState(config, payload) {
   }
   if (key === "delete" && activeKeyboardKeys.has("control") && activeKeyboardKeys.has("alt")) {
     throw new Error("Ctrl+Alt+Delete is not supported.");
+  }
+
+  if (!desktop.interactive) {
+    if (!canUseSecureDesktopBridge(config, desktop)) {
+      throw new DesktopUnavailableError("Remote keyboard", desktop);
+    }
+    try {
+      const response = await secureDesktopBridgeRequest(config, desktop, {
+        action: "keyboard",
+        kind: "state",
+        key,
+        state,
+      });
+      return {
+        kind: "state",
+        key,
+        state,
+        bridge: "secure-desktop",
+        appliedAt: String(response.appliedAt || new Date().toISOString()),
+      };
+    } catch (bridgeError) {
+      throw desktopUnavailableFromBridge("Remote keyboard", desktop, bridgeError);
+    }
   }
 
   if (state === "down") {

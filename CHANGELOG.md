@@ -15,6 +15,7 @@ Notable changes are documented here.
 - Low-latency WebRTC frame backpressure so stale frames are dropped instead of queued.
 - Clear Secure Desktop bridge-unavailable messaging when the installed broker service is stale or not yet restarted.
 - Secure Desktop bridge now tolerates Windows `SetThreadDesktop` error 170 instead of dropping the session immediately.
+- Secure Desktop bridge accepts text, key taps, held keys, and common keyboard shortcuts for LogonUI interaction.
 
 ### Changed
 
