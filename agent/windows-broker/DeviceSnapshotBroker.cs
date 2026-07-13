@@ -631,9 +631,29 @@ namespace DeviceSnapshotBroker
                     {
                         throw new InvalidOperationException("OpenInputDesktop failed: " + Marshal.GetLastWin32Error());
                     }
-                    if (!NativeMethods.SetThreadDesktop(desktop))
+                    bool switched = false;
+                    int switchError = 0;
+                    for (int attempt = 0; attempt < 4; attempt++)
                     {
-                        throw new InvalidOperationException("SetThreadDesktop failed: " + Marshal.GetLastWin32Error());
+                        if (NativeMethods.SetThreadDesktop(desktop))
+                        {
+                            switched = true;
+                            break;
+                        }
+                        switchError = Marshal.GetLastWin32Error();
+                        if (switchError != NativeMethods.ERROR_BUSY)
+                        {
+                            break;
+                        }
+                        Thread.Sleep(75 * (attempt + 1));
+                    }
+                    if (!switched)
+                    {
+                        if (switchError != NativeMethods.ERROR_BUSY)
+                        {
+                            throw new InvalidOperationException("SetThreadDesktop failed: " + switchError);
+                        }
+                        BrokerService.Log("secure desktop bridge continuing after SetThreadDesktop busy session=" + sessionId);
                     }
                     result = action(desktop);
                 }
@@ -646,7 +666,6 @@ namespace DeviceSnapshotBroker
                     if (desktop != IntPtr.Zero) NativeMethods.CloseDesktop(desktop);
                 }
             });
-            thread.SetApartmentState(ApartmentState.STA);
             thread.Start();
             thread.Join();
             if (failure != null) throw failure;
@@ -810,6 +829,7 @@ namespace DeviceSnapshotBroker
         internal const uint MOUSEEVENTF_MIDDLEDOWN = 0x0020;
         internal const uint MOUSEEVENTF_MIDDLEUP = 0x0040;
         internal const uint MOUSEEVENTF_WHEEL = 0x0800;
+        internal const int ERROR_BUSY = 170;
         private static readonly IntPtr WTS_CURRENT_SERVER_HANDLE = IntPtr.Zero;
 
         internal enum SECURITY_IMPERSONATION_LEVEL

@@ -14,6 +14,7 @@ Notable changes are documented here.
 - Secure Desktop native bridge path for guarded capture, click, and pointer delegation when the broker service is installed.
 - Low-latency WebRTC frame backpressure so stale frames are dropped instead of queued.
 - Clear Secure Desktop bridge-unavailable messaging when the installed broker service is stale or not yet restarted.
+- Secure Desktop bridge now tolerates Windows `SetThreadDesktop` error 170 instead of dropping the session immediately.
 
 ### Changed
 
