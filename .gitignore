@@ -15,5 +15,7 @@ git.zip
 .env
 server/.env
 server/lib/config.local.php
+node-server/data/
+node-server/.env
 storage/uploads/*
 !storage/uploads/.gitkeep
