@@ -10,7 +10,7 @@ import robot from "robotjs";
 import screenshotDesktop from "screenshot-desktop";
 
 const execFileAsync = promisify(execFile);
-const AGENT_VERSION = "1.14.0";
+const AGENT_VERSION = "1.14.1";
 const AGENT_BOOT_ID = crypto.randomUUID();
 const AGENT_BOOT_STARTED_AT = Date.now();
 const INSTANCE_LOCK_PATH = path.resolve("agent.instance.lock");
@@ -999,7 +999,9 @@ async function captureWithSecureDesktopBridge(config, payload, desktop) {
   };
 }
 
-async function captureScreen(config, payload) {
+let screenCaptureQueue = Promise.resolve();
+
+async function captureScreenUnlocked(config, payload) {
   if (!config.allowScreenCapture) {
     throw new Error("Screen capture is disabled in agent.config.json.");
   }
@@ -1043,6 +1045,20 @@ async function captureScreen(config, payload) {
       desktop,
     },
   };
+}
+
+async function captureScreen(config, payload) {
+  const previousCapture = screenCaptureQueue;
+  let releaseCapture;
+  screenCaptureQueue = new Promise((resolve) => {
+    releaseCapture = resolve;
+  });
+  await previousCapture.catch(() => {});
+  try {
+    return await captureScreenUnlocked(config, payload);
+  } finally {
+    releaseCapture();
+  }
 }
 
 function escapeHtml(value) {
@@ -1890,6 +1906,18 @@ async function handleCommand(config, state, command) {
     }
 
     case "capture_screen": {
+      if (activeWebRtcSessionUid || activeWebRtcFrameLoop) {
+        await complete(config, state, id, {
+          status: "succeeded",
+          result_json: {
+            skipped: true,
+            reason: activeWebRtcFrameLoop
+              ? "webrtc_direct_frames_active"
+              : "webrtc_negotiation_active",
+          },
+        });
+        return;
+      }
       const snapshot = await captureScreen(config, payload);
       const unchanged = Boolean(
         payload?.dedupe
@@ -2097,6 +2125,7 @@ let activeWebRtcPeer = null;
 let activeWebRtcSessionUid = "";
 let activeWebRtcFrameChannel = null;
 let activeWebRtcFrameLoop = null;
+const activeWebRtcChannels = new Set();
 
 function sendJsonDataChannel(channel, payload) {
   return channel.sendMessage(JSON.stringify(payload));
@@ -2200,13 +2229,23 @@ async function sendWebRtcFrame(channel, config, frameId) {
 }
 
 function startWebRtcFrameLoop(channel, config, requestedFps = null) {
+  const fps = Math.max(1, Math.min(60, Number(requestedFps || config.webRtcFrameFps || 24)));
+  if (
+    activeWebRtcFrameLoop
+    && !activeWebRtcFrameLoop.stopped
+    && activeWebRtcFrameLoop.channel === channel
+    && activeWebRtcFrameLoop.fps === fps
+  ) {
+    return;
+  }
   stopWebRtcFrameLoop("restarted");
   const loop = {
     stopped: false,
     frameId: 0,
+    channel,
+    fps,
   };
   activeWebRtcFrameLoop = loop;
-  const fps = Math.max(1, Math.min(60, Number(requestedFps || config.webRtcFrameFps || 24)));
   const intervalMs = Math.max(16, Math.round(1000 / fps));
   let skippedFrames = 0;
   console.log(`[agent] WebRTC direct frame loop starting fps=${fps}`);
@@ -2260,6 +2299,12 @@ function startWebRtcFrameLoop(channel, config, requestedFps = null) {
 async function closeActiveWebRtc(config, state, status = "closed", error = "") {
   stopWebRtcFrameLoop("closed");
   activeWebRtcFrameChannel = null;
+  for (const channel of activeWebRtcChannels) {
+    try {
+      channel.close();
+    } catch {}
+  }
+  activeWebRtcChannels.clear();
   if (activeWebRtcPeer) {
     try {
       activeWebRtcPeer.close();
@@ -2323,12 +2368,14 @@ async function answerWebRtcSession(config, state, session) {
       if (activeWebRtcSessionUid === sessionUid) {
         stopWebRtcFrameLoop(`peer ${stateName}`);
         activeWebRtcFrameChannel = null;
+        activeWebRtcChannels.clear();
         activeWebRtcPeer = null;
         activeWebRtcSessionUid = "";
       }
     }
   });
   peer.onDataChannel((channel) => {
+    activeWebRtcChannels.add(channel);
     const channelLabel = String(channel.getLabel?.() || "data");
     console.log(`[agent] WebRTC data channel received: ${channelLabel}`);
     if (channelLabel === "screen-frame") {
@@ -2344,6 +2391,7 @@ async function answerWebRtcSession(config, state, session) {
       });
       channel.onClosed(() => {
         stopWebRtcFrameLoop("channel closed");
+        activeWebRtcChannels.delete(channel);
         if (activeWebRtcFrameChannel === channel) {
           activeWebRtcFrameChannel = null;
         }
@@ -2384,6 +2432,7 @@ async function answerWebRtcSession(config, state, session) {
     });
     channel.onClosed(() => {
       console.log("[agent] WebRTC data channel closed");
+      activeWebRtcChannels.delete(channel);
     });
     channel.onMessage(async (raw) => {
       let message = null;
@@ -2417,7 +2466,6 @@ async function answerWebRtcSession(config, state, session) {
   });
 
   peer.setRemoteDescription(offer.sdp, offer.type);
-  peer.setLocalDescription("answer");
   const startedAt = Date.now();
   while (!localDescription && Date.now() - startedAt < 5000) {
     await sleep(50);
@@ -2526,6 +2574,7 @@ let activeTransport = "";
 let longPollSuspendedUntil = 0;
 let consecutivePollErrors = 0;
 let preferredTransportMode = "poll";
+let webRtcPreferredSince = 0;
 let successfulPolls = 0;
 let lastHeartbeatAt = 0;
 
@@ -2561,6 +2610,14 @@ async function pollOnce(config, state) {
     );
   }
   const serverPreference = String(result.transport?.requested || "auto");
+  if (serverPreference === "webrtc") {
+    if (!webRtcPreferredSince) {
+      webRtcPreferredSince = Date.now();
+      console.log("[agent] web requested transport: WebRTC");
+    }
+  } else {
+    webRtcPreferredSince = 0;
+  }
   if (serverPreference === "poll" && preferredTransportMode !== "poll") {
     preferredTransportMode = "poll";
     console.log("[agent] web requested transport: http-poll");
@@ -2580,6 +2637,21 @@ async function pollOnce(config, state) {
 
   const commandId = Number(result.command.id);
   const action = String(result.command.action);
+  if (
+    action === "capture_screen"
+    && serverPreference === "webrtc"
+    && !activeWebRtcSessionUid
+    && Date.now() - webRtcPreferredSince < 10000
+  ) {
+    await complete(config, state, commandId, {
+      status: "succeeded",
+      result_json: {
+        skipped: true,
+        reason: "webrtc_negotiation_grace",
+      },
+    });
+    return 0;
+  }
   if (BACKGROUND_COMMAND_ACTIONS.has(action)) {
     if (activeScreenCommand) {
       const busy = {

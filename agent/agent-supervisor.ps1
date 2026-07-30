@@ -58,6 +58,10 @@ while ($true) {
         Add-Content -LiteralPath (Join-Path $LogRoot "supervisor.log") -Value "[$stamp] $InstanceName duplicate or superseded agent detected; supervisor stopping instead of restart-loop"
         break
     }
+    if ($recentError) {
+        $indentedError = ($recentError -split "`r?`n" | ForEach-Object { "    $_" }) -join "`r`n"
+        Add-Content -LiteralPath (Join-Path $LogRoot "supervisor.log") -Value "[$stamp] $InstanceName stderr before restart:`r`n$indentedError"
+    }
     Add-Content -LiteralPath (Join-Path $LogRoot "supervisor.log") -Value "[$stamp] $InstanceName exited code=$($process.ExitCode); restarting in $RestartDelaySeconds second(s)"
     Start-Sleep -Seconds ([Math]::Max(1, $RestartDelaySeconds))
 }
