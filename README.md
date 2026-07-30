@@ -92,6 +92,8 @@ Copy-Item agent\agent.config.example.json agent\agent.config.json
 2. Edit `agent/agent.config.json`:
 
 - `serverUri`: `https://lppsp.ui.ac.id/any/server` (`serverUrl` masih diterima sebagai alias lama)
+- `fallbackServerUris`: daftar endpoint HTTPS cadangan; agent berpindah setelah kegagalan koneksi beruntun tanpa menghapus kredensial server sebelumnya
+- `serverFailoverThreshold`: jumlah kegagalan beruntun sebelum pindah endpoint, default `3`
 - `initialTransportMode`: metode awal agent, default `poll`; dashboard dapat menggantinya tanpa restart.
 - `heartbeatLogMs`: interval heartbeat log saat agent idle, default `30000`.
 - `configReloadMs`: interval agent membaca ulang `agent.config.json`; default `2000`.
@@ -172,6 +174,16 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\install-broker-servic
 Atau jalankan `agent\Install Device Snapshot Broker.cmd`; launcher ini membuka UAC Administrator dan memakai execution-policy bypass hanya untuk proses installer.
 
 Broker berjalan sebagai LocalSystem tetapi tidak menjalankan Node agent langsung di Session 0. Broker memakai API Windows `WTSEnumerateSessions`, `WTSQueryUserToken`, dan `CreateProcessAsUser` untuk menjaga worker di sesi user aktif. Broker juga menjalankan bridge native per sesi untuk delegasi capture, klik, dan pointer dasar saat Windows berpindah ke Secure Desktop. Scheduled Task lama dinonaktifkan saat broker dipasang agar tidak membuat agent duplikat.
+
+Untuk membuat Agent 3 terisolasi dengan server cadangan, WebRTC, Secure Desktop bridge, dan fallback ke server LPP-SP, jalankan:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\start-agent-3.ps1" `
+  -PrimaryServerUri "https://subdomain.example.com/server" `
+  -InstallStartup
+```
+
+Launcher menyalin izin lokal dari Agent utama, membuat state/token terpisah di `instances/agent-3`, memastikan broker service berjalan, dan tidak mengubah Agent 1/2.
 
 Lihat [agent/windows-broker/README.md](agent/windows-broker/README.md) untuk batasan dan uninstall. Broker ini adalah fondasi arsitektur seperti remote-support app profesional: service menjaga lifecycle, sedangkan worker menangani dashboard/capture/control pada sesi interaktif.
 
@@ -316,7 +328,7 @@ Windows UAC dan lock screen memakai Secure Desktop. Worker Node biasa tidak dapa
 
 Agent `1.12.2+` mengirim status pause terstruktur ketika Secure Desktop atau Session 0 terdeteksi. Dashboard menahan antrean capture sementara, menonaktifkan kontrol, dan melakukan probe berkala sampai frame normal tersedia lagi. WebRTC tetap terhubung selama pause agar stream dapat pulih otomatis. Ini mencegah frame loop macet dan log error berulang tanpa mencoba melewati batas keamanan Windows.
 
-Agent `1.13+` dapat memakai broker bridge native untuk capture, klik, dan pointer dasar pada input desktop aktif ketika broker service sudah dipasang sebagai Administrator. Ini tidak menurunkan kebijakan UAC dan belum mengaktifkan keyboard credential/logon parity; untuk rilis publik, perlu audit native dan pengujian Windows policy tambahan.
+Agent `1.13+` dapat memakai broker bridge native untuk capture, klik, pointer, dan input keyboard dasar pada desktop aktif ketika broker service sudah dipasang sebagai Administrator. Ini tidak menurunkan kebijakan UAC; untuk rilis publik, komponen native dan perilaku LogonUI tetap perlu audit serta pengujian lintas kebijakan Windows.
 
 - `APP_AGENT_LONG_POLL_MS=15000`: durasi tunggu request agent; isi `0` untuk memaksa short-poll.
 - `APP_LIVE_CAPTURE_INTERVAL_MS=650`: interval default request frame live; mode Burst menurunkannya otomatis.

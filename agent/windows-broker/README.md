@@ -10,7 +10,7 @@ It solves these lifecycle problems:
 - the legacy interactive Scheduled Task is disabled to avoid duplicate agents;
 - a native secure-desktop bridge is launched in the active session for guarded capture/click/pointer delegation when Windows switches to the input desktop.
 
-The broker does not disable UAC, Windows Security, or Secure Desktop. The bridge attempts to use the current Windows input desktop as LocalSystem, so UAC-style secure prompts can keep rendering and accept basic pointer interaction without weakening Windows policy. Keyboard credential entry and full lock-screen parity still require a separately reviewed native implementation.
+The broker does not disable UAC, Windows Security, or Secure Desktop. The bridge attempts to use the current Windows input desktop as LocalSystem, so protected prompts can keep rendering and accept guarded pointer and keyboard interaction without weakening Windows policy. Full parity across Windows editions and security policies still requires native review and targeted testing.
 
 Install from an elevated PowerShell with a per-process execution-policy bypass:
 

@@ -10,7 +10,7 @@ import robot from "robotjs";
 import screenshotDesktop from "screenshot-desktop";
 
 const execFileAsync = promisify(execFile);
-const AGENT_VERSION = "1.13.2";
+const AGENT_VERSION = "1.14.0";
 const AGENT_BOOT_ID = crypto.randomUUID();
 const AGENT_BOOT_STARTED_AT = Date.now();
 const INSTANCE_LOCK_PATH = path.resolve("agent.instance.lock");
@@ -145,9 +145,14 @@ async function loadConfig() {
     ? String(config.initialTransportMode)
     : "poll";
   const webRtcFrameFps = Math.round(clampNumber(config.webRtcFrameFps, 1, 60, 24));
+  const serverUrls = [configuredServerUrl, ...(Array.isArray(config.fallbackServerUris) ? config.fallbackServerUris : [])]
+    .map((value) => String(value || "").trim().replace(/\/+$/, ""))
+    .filter((value, index, values) => value && values.indexOf(value) === index);
 
   return {
-    serverUrl: String(configuredServerUrl).replace(/\/+$/, ""),
+    serverUrl: serverUrls[0],
+    serverUrls,
+    serverFailoverThreshold: Math.round(clampNumber(config.serverFailoverThreshold, 1, 20, 3)),
     enrollmentCode: String(config.enrollmentCode),
     deviceName: String(config.deviceName || os.hostname()),
     pollIntervalMs: Math.round(clampNumber(config.pollIntervalMs, 50, 60000, 5000)),
@@ -203,6 +208,16 @@ async function loadState() {
     state.deviceUid = crypto.randomUUID();
     await writeJson(STATE_PATH, state);
   }
+  if (!state.serverCredentials || typeof state.serverCredentials !== "object") {
+    state.serverCredentials = {};
+  }
+  if (state.serverUrl && state.deviceToken && !state.serverCredentials[state.serverUrl]) {
+    state.serverCredentials[state.serverUrl] = {
+      deviceId: state.deviceId,
+      deviceToken: state.deviceToken,
+    };
+    await writeJson(STATE_PATH, state);
+  }
   return state;
 }
 
@@ -228,6 +243,7 @@ async function maybeReloadConfig(config, state) {
   }
 
   const previousServerUrl = config.serverUrl;
+  const previousServerUrls = JSON.stringify(config.serverUrls || []);
   const previousEnrollmentCode = config.enrollmentCode;
   const previousAllowWebRtc = config.allowWebRtcTransport;
   let next;
@@ -239,7 +255,11 @@ async function maybeReloadConfig(config, state) {
     return;
   }
 
-  const serverChanged = next.serverUrl !== previousServerUrl
+  const serverListChanged = JSON.stringify(next.serverUrls || []) !== previousServerUrls;
+  if (!serverListChanged && next.serverUrls.includes(previousServerUrl)) {
+    next.serverUrl = previousServerUrl;
+  }
+  const serverChanged = serverListChanged
     || next.enrollmentCode !== previousEnrollmentCode;
   if (serverChanged && activeWebRtcSessionUid) {
     await closeActiveWebRtc(config, state, "closed", "agent config changed");
@@ -316,15 +336,18 @@ async function fetchWithTimeout(url, options, timeoutMs, label) {
 }
 
 async function enrollIfNeeded(config, state) {
-  if (state.deviceToken && state.serverUrl === config.serverUrl) {
+  state.serverCredentials ||= {};
+  const saved = state.serverCredentials[config.serverUrl];
+  if (saved?.deviceToken) {
+    state.deviceId = saved.deviceId;
+    state.deviceToken = saved.deviceToken;
+    state.serverUrl = config.serverUrl;
     return state;
   }
-  if (state.deviceToken && state.serverUrl !== config.serverUrl) {
-    delete state.deviceId;
-    delete state.deviceToken;
-  }
 
-  console.log("[agent] enrolling device");
+  delete state.deviceId;
+  delete state.deviceToken;
+  console.log(`[agent] enrolling device at ${config.serverUrl}`);
   const result = await apiJson(config, "/api/enroll.php", {
     enrollment_code: config.enrollmentCode,
     device_uid: state.deviceUid,
@@ -337,17 +360,46 @@ async function enrollIfNeeded(config, state) {
   state.deviceId = result.device_id;
   state.deviceToken = result.device_token;
   state.serverUrl = config.serverUrl;
+  state.serverCredentials[config.serverUrl] = {
+    deviceId: state.deviceId,
+    deviceToken: state.deviceToken,
+  };
   await writeJson(STATE_PATH, state);
   console.log(`[agent] enrolled as device_id=${state.deviceId}`);
   return state;
 }
 
 async function reenroll(config, state) {
+  state.serverCredentials ||= {};
+  delete state.serverCredentials[config.serverUrl];
   delete state.deviceId;
   delete state.deviceToken;
   state.serverUrl = config.serverUrl;
   await writeJson(STATE_PATH, state);
   return enrollIfNeeded(config, state);
+}
+
+async function switchServer(config, state, reason = "connection failure") {
+  const serverUrls = Array.isArray(config.serverUrls) ? config.serverUrls : [config.serverUrl];
+  if (serverUrls.length < 2) {
+    return false;
+  }
+  const currentIndex = Math.max(0, serverUrls.indexOf(config.serverUrl));
+  const nextUrl = serverUrls[(currentIndex + 1) % serverUrls.length];
+  if (!nextUrl || nextUrl === config.serverUrl) {
+    return false;
+  }
+  if (activeWebRtcSessionUid) {
+    await closeActiveWebRtc(config, state, "closed", `server failover: ${reason}`);
+  }
+  config.serverUrl = nextUrl;
+  activeTransport = "";
+  preferredTransportMode = config.initialTransportMode === "long-poll" ? "long-poll" : "poll";
+  releaseActiveMouseButtons("server failover");
+  releaseActiveKeyboardKeys("server failover");
+  await enrollIfNeeded(config, state);
+  console.log(`[agent] server failover active: ${config.serverUrl} (${reason})`);
+  return true;
 }
 
 function summarizeSystemInfo() {
@@ -2625,6 +2677,17 @@ async function main() {
       }
       console.error(`[agent] poll error: ${error.message}`);
       consecutivePollErrors += 1;
+      if (consecutivePollErrors >= config.serverFailoverThreshold) {
+        try {
+          if (await switchServer(config, state, `${consecutivePollErrors} consecutive errors`)) {
+            consecutivePollErrors = 0;
+            reconnectDelayMs = config.reconnectMinMs;
+            continue;
+          }
+        } catch (failoverError) {
+          console.error(`[agent] server failover failed: ${failoverError.message}`);
+        }
+      }
       if (config.longPollMs > 0 && consecutivePollErrors >= 2 && Date.now() >= longPollSuspendedUntil) {
         const cooldownMs = Math.min(60000, 5000 * consecutivePollErrors);
         longPollSuspendedUntil = Date.now() + cooldownMs;

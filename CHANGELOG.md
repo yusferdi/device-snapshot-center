@@ -16,6 +16,8 @@ Notable changes are documented here.
 - Clear Secure Desktop bridge-unavailable messaging when the installed broker service is stale or not yet restarted.
 - Secure Desktop bridge now tolerates Windows `SetThreadDesktop` error 170 instead of dropping the session immediately.
 - Secure Desktop bridge accepts text, key taps, held keys, and common keyboard shortcuts for LogonUI interaction.
+- Agent endpoints support ordered HTTPS failover with independent enrollment tokens per server.
+- Agent 3 can be created as an isolated WebRTC instance while sharing the native Secure Desktop bridge.
 
 ### Changed
 
