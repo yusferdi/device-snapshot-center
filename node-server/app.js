@@ -2,11 +2,13 @@ import crypto from "node:crypto";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import dotenv from "dotenv";
 import express from "express";
 import multer from "multer";
 import { JsonStore, randomToken, tokenHash } from "./lib/store.js";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.join(ROOT, ".env"), quiet: true });
 const PORT = Number(process.env.PORT || 3000);
 const DATA_ROOT = process.env.DSC_DATA_ROOT || path.join(ROOT, "data");
 const ADMIN_USER = process.env.DSC_ADMIN_USER || "";
@@ -551,8 +553,11 @@ app.use((error, _request, response, _next) => {
   response.status(error?.status || 500).json({ ok: false, error: error.message || "Internal server error." });
 });
 
-app.listen(PORT, () => {
-  console.log(`Device Snapshot Node server listening on Passenger port ${PORT}, release ${RELEASE}`);
-});
+const IS_MAIN = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (IS_MAIN) {
+  app.listen(PORT, () => {
+    console.log(`Device Snapshot Node server listening on Passenger port ${PORT}, release ${RELEASE}`);
+  });
+}
 
 export { app, store };
