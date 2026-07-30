@@ -17,5 +17,6 @@ server/.env
 server/lib/config.local.php
 node-server/data/
 node-server/.env
+node-server/node_modules/
 storage/uploads/*
 !storage/uploads/.gitkeep
