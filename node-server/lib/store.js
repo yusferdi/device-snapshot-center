@@ -4,10 +4,11 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 
 const EMPTY_STATE = {
-  sequence: { device: 0, command: 0, artifact: 0 },
+  sequence: { device: 0, command: 0, artifact: 0, audit: 0 },
   devices: [],
   commands: [],
   artifacts: [],
+  auditEvents: [],
   webRtcSessions: [],
 };
 

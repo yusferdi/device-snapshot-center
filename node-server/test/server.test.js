@@ -78,6 +78,30 @@ test("browser, agent command, and WebRTC signaling flow", async () => {
     const agentHeaders = { authorization: `Bearer ${enrollment.device_token}` };
     const adminHeaders = { cookie, "x-csrf-token": csrf };
 
+    const settings = await fetch(`${baseUrl}/actions`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        csrf_token: csrf,
+        form: "update_device_settings",
+        return_view: "devices",
+        device_id: String(enrollment.device_id),
+        name: "Agent 3 Updated",
+        tags: "backup, test",
+        favorite: "1",
+        permission_profile: "full",
+      }),
+    });
+    assert.equal(settings.status, 302);
+
+    const fullDashboard = await fetch(`${baseUrl}/?view=advanced`, { headers: { cookie } });
+    const fullHtml = await fullDashboard.text();
+    for (const label of ["Perangkat", "File & Bantuan", "Lanjutan", "Riwayat Tugas", "Log Audit"]) {
+      assert.match(fullHtml, new RegExp(label));
+    }
+    assert.match(fullHtml, /Agent 3 Updated/);
+
     await postJson(`${baseUrl}/api/live.php`, {
       action: "capture",
       device_id: enrollment.device_id,
@@ -94,6 +118,38 @@ test("browser, agent command, and WebRTC signaling flow", async () => {
       status: "succeeded",
       result_json: { test: true },
     }, agentHeaders);
+
+    const uploadForm = new FormData();
+    uploadForm.set("csrf_token", csrf);
+    uploadForm.set("form", "file_upload");
+    uploadForm.set("return_view", "operations");
+    uploadForm.set("device_id", String(enrollment.device_id));
+    uploadForm.set("target_name", "hello.txt");
+    uploadForm.set("transfer_file", new Blob(["hello agent"], { type: "text/plain" }), "hello.txt");
+    const uploadAction = await fetch(`${baseUrl}/actions`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { cookie, "x-csrf-token": csrf },
+      body: uploadForm,
+    });
+    assert.equal(uploadAction.status, 302);
+
+    const filePoll = await postJson(`${baseUrl}/api/poll.php`, {
+      agent_version: "1.14.1",
+      wait_ms: 0,
+    }, agentHeaders);
+    assert.equal(filePoll.command.action, "file_put");
+    const download = await fetch(`${baseUrl}/api/artifact-download.php?command_id=${filePoll.command.id}`, {
+      headers: agentHeaders,
+    });
+    assert.equal(download.status, 200);
+    assert.equal(await download.text(), "hello agent");
+
+    const history = await fetch(`${baseUrl}/?view=history`, { headers: { cookie } });
+    const historyHtml = await history.text();
+    assert.match(historyHtml, /Riwayat Tugas/);
+    assert.match(historyHtml, /file_put/);
+    assert.match(historyHtml, /device_settings_updated/);
 
     const offer = { type: "offer", sdp: "v=0\r\n" };
     const created = await postJson(`${baseUrl}/api/webrtc.php`, {

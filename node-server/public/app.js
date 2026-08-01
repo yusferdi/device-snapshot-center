@@ -1,7 +1,101 @@
 (() => {
   const root = document.querySelector("[data-live-dashboard]");
   if (!root) {
+    initializeDashboardShell();
     return;
+  }
+
+  function initializeDashboardShell() {
+    const deviceSearch = document.querySelector("[data-device-search]");
+    const deviceCards = Array.from(document.querySelectorAll("[data-device-card]"));
+    const workspaceTabs = Array.from(document.querySelectorAll("[data-workspace-tab]"));
+    const workspacePanels = Array.from(document.querySelectorAll("[data-workspace-panel]"));
+    const uploadZones = Array.from(document.querySelectorAll("[data-upload-zone]"));
+
+    deviceSearch?.addEventListener("input", () => {
+      const needle = deviceSearch.value.trim().toLowerCase();
+      deviceCards.forEach((card) => {
+        card.hidden = needle !== "" && !String(card.dataset.search || "").includes(needle);
+      });
+    });
+
+    workspaceTabs.forEach((tabButton) => {
+      tabButton.addEventListener("click", () => {
+        const target = tabButton.dataset.workspaceTab || "devices";
+        workspaceTabs.forEach((button) => {
+          const active = button.dataset.workspaceTab === target;
+          button.classList.toggle("is-active", active);
+          button.setAttribute("aria-selected", active ? "true" : "false");
+        });
+        workspacePanels.forEach((panel) => {
+          const active = panel.dataset.workspacePanel === target;
+          panel.classList.toggle("is-active", active);
+          panel.hidden = !active;
+        });
+        const url = new URL(window.location.href);
+        url.searchParams.set("view", target);
+        url.searchParams.delete("history_page");
+        url.searchParams.delete("audit_page");
+        window.history.replaceState({}, "", url);
+      });
+    });
+
+    const formatBytes = (bytes) => {
+      const value = Number(bytes || 0);
+      if (!Number.isFinite(value) || value <= 0) {
+        return "0 B";
+      }
+      const units = ["B", "KB", "MB", "GB"];
+      let amount = value;
+      let unitIndex = 0;
+      while (amount >= 1024 && unitIndex < units.length - 1) {
+        amount /= 1024;
+        unitIndex += 1;
+      }
+      return `${amount >= 10 || unitIndex === 0 ? Math.round(amount) : amount.toFixed(1)} ${units[unitIndex]}`;
+    };
+
+    uploadZones.forEach((zone) => {
+      const input = zone.querySelector("[data-upload-input]");
+      const label = zone.querySelector("[data-upload-file-name]");
+      if (!input) {
+        return;
+      }
+      const refresh = () => {
+        const file = input.files?.[0] || null;
+        zone.classList.toggle("has-file", Boolean(file));
+        zone.classList.remove("is-dragging");
+        if (label) {
+          label.textContent = file ? `${file.name} - ${formatBytes(file.size)}` : "atau klik untuk pilih file";
+        }
+      };
+      input.addEventListener("change", refresh);
+      zone.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          input.click();
+        }
+      });
+      ["dragenter", "dragover"].forEach((name) => zone.addEventListener(name, (event) => {
+        event.preventDefault();
+        zone.classList.add("is-dragging");
+      }));
+      ["dragleave", "dragend"].forEach((name) => zone.addEventListener(name, (event) => {
+        event.preventDefault();
+        zone.classList.remove("is-dragging");
+      }));
+      zone.addEventListener("drop", (event) => {
+        event.preventDefault();
+        const file = event.dataTransfer?.files?.[0];
+        if (file && typeof DataTransfer !== "undefined") {
+          const transfer = new DataTransfer();
+          transfer.items.add(file);
+          input.files = transfer.files;
+        }
+        refresh();
+      });
+      refresh();
+    });
   }
 
   const apiUrl = root.dataset.liveApi;
