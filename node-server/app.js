@@ -53,6 +53,14 @@ function now() {
   return new Date().toISOString();
 }
 
+function requestQuery(request) {
+  if (request?.query && typeof request.query === "object") return request.query;
+  const originalUrl = String(request?.originalUrl || request?.url || "");
+  const queryIndex = originalUrl.indexOf("?");
+  if (queryIndex < 0) return {};
+  return Object.fromEntries(new URLSearchParams(originalUrl.slice(queryIndex + 1)));
+}
+
 function safeEqual(left, right) {
   const a = Buffer.from(String(left || ""));
   const b = Buffer.from(String(right || ""));
@@ -203,7 +211,7 @@ function queueAdminCommand(deviceId, action, payload = {}) {
 }
 
 function selectedDevice(request) {
-  const requested = Number(request.body?.device_id || request.query?.device_id || 0);
+  const requested = Number(request.body?.device_id || requestQuery(request).device_id || 0);
   return store.state.devices.find((device) => device.id === requested)
     || store.state.devices[0]
     || null;
@@ -296,9 +304,10 @@ function pageSlice(items, requestedPage, pageSize) {
 }
 
 function dashboardModel(request) {
+  const query = requestQuery(request);
   const devices = [...store.state.devices].sort((left, right) => String(right.lastSeen || "").localeCompare(String(left.lastSeen || "")));
-  const commandPage = pageSlice([...store.state.commands].reverse(), request.query.history_page, 20);
-  const auditPage = pageSlice([...(store.state.auditEvents || [])].reverse(), request.query.audit_page, 25);
+  const commandPage = pageSlice([...store.state.commands].reverse(), query.history_page, 20);
+  const auditPage = pageSlice([...(store.state.auditEvents || [])].reverse(), query.audit_page, 25);
   const deviceById = new Map(devices.map((device) => [device.id, device]));
   const artifactsByCommand = new Map(store.state.artifacts.map((artifact) => [artifact.commandId, artifact]));
   const commands = commandPage.entries.map((command) => ({
@@ -317,9 +326,9 @@ function dashboardModel(request) {
   return {
     csrf: request.adminSession.csrf,
     release: RELEASE,
-    activeView: String(request.query.view || "devices"),
-    notice: String(request.query.notice || "").slice(0, 300),
-    error: String(request.query.error || "").slice(0, 500),
+    activeView: String(query.view || "devices"),
+    notice: String(query.notice || "").slice(0, 300),
+    error: String(query.error || "").slice(0, 500),
     devices,
     activeDevices: devices.filter((device) => nowMs - Date.parse(device.lastSeen || 0) <= 60000).length,
     favoriteDevices: devices.filter((device) => device.favorite).length,
@@ -621,8 +630,9 @@ app.post("/api/upload.php", requireDevice, upload.single("artifact"), async (req
 });
 
 app.get("/api/artifact-download.php", requireDevice, (request, response) => {
+  const query = requestQuery(request);
   const command = store.state.commands.find((candidate) =>
-    candidate.id === Number(request.query.command_id) && candidate.deviceId === request.device.id
+    candidate.id === Number(query.command_id) && candidate.deviceId === request.device.id
   );
   const artifact = command && store.state.artifacts.find((candidate) =>
     candidate.commandId === command.id && candidate.direction === "to-agent"
@@ -632,10 +642,11 @@ app.get("/api/artifact-download.php", requireDevice, (request, response) => {
 });
 
 app.get("/api/artifact.php", requireAdmin, (request, response) => {
-  const artifact = store.state.artifacts.find((candidate) => candidate.id === Number(request.query.id));
+  const query = requestQuery(request);
+  const artifact = store.state.artifacts.find((candidate) => candidate.id === Number(query.id));
   if (!artifact) return response.status(404).end();
   response.set("Cache-Control", "private, no-store");
-  if (request.query.download === "1") {
+  if (query.download === "1") {
     return response.type(artifact.mimeType).download(store.artifactPath(artifact.storageName), artifact.name);
   }
   response.type(artifact.mimeType).sendFile(store.artifactPath(artifact.storageName));
@@ -747,4 +758,4 @@ if (IS_MAIN) {
   });
 }
 
-export { app, store };
+export { app, requestQuery, store };
