@@ -152,6 +152,14 @@ function waitForCommand(deviceId, timeoutMs) {
 }
 
 function queueCommand(deviceId, action, payload = {}) {
+  if (payload?.dedupe) {
+    const pending = store.state.commands.find((command) =>
+      command.deviceId === Number(deviceId)
+      && command.action === action
+      && ["queued", "running"].includes(command.status)
+    );
+    if (pending) return pending;
+  }
   const command = {
     id: store.nextId("command"),
     deviceId: Number(deviceId),
@@ -190,6 +198,11 @@ function claimAgentBoot(device, body) {
   if (!bootId || !bootStartedAt || device.agentBootId === bootId) {
     return { accepted: true, changed: false, recovered: 0, discarded_live: 0 };
   }
+  if (!device.agentBootId) {
+    device.agentBootId = bootId;
+    device.agentBootStartedAt = bootStartedAt;
+    return { accepted: true, changed: true, recovered: 0, discarded_live: 0 };
+  }
   const lastSeenAgeMs = Date.now() - Date.parse(device.lastSeen || 0);
   if (Number(device.agentBootStartedAt || 0) > bootStartedAt && Number.isFinite(lastSeenAgeMs) && lastSeenAgeMs <= 60000) {
     return { accepted: false, changed: false, recovered: 0, discarded_live: 0 };
@@ -199,13 +212,16 @@ function claimAgentBoot(device, body) {
   let recovered = 0;
   let discardedLive = 0;
   for (const command of store.state.commands) {
-    if (command.deviceId !== device.id || command.status !== "running") continue;
+    if (command.deviceId !== device.id || !["queued", "running"].includes(command.status)) continue;
+    const isDiscardedLive = ephemeral.has(command.action)
+      || (command.action === "capture_screen" && command.payload?.dedupe);
+    if (command.status === "queued" && !isDiscardedLive) continue;
     command.status = "failed";
-    command.error = ephemeral.has(command.action)
+    command.error = isDiscardedLive
       ? "Live input discarded after agent restart"
       : "Agent restarted before command completed";
     command.completedAt = now();
-    if (ephemeral.has(command.action)) discardedLive += 1;
+    if (isDiscardedLive) discardedLive += 1;
     else recovered += 1;
   }
   device.agentBootId = bootId;

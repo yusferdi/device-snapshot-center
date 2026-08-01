@@ -107,6 +107,11 @@ test("browser, agent command, and WebRTC signaling flow", async () => {
       device_id: enrollment.device_id,
       profile: "burst",
     }, adminHeaders);
+    await postJson(`${baseUrl}/api/live.php`, {
+      action: "capture",
+      device_id: enrollment.device_id,
+      profile: "burst",
+    }, adminHeaders);
     const poll = await postJson(`${baseUrl}/api/poll.php`, {
       agent_version: "1.14.0",
       agent_boot_id: "boot-a",
@@ -155,7 +160,8 @@ test("browser, agent command, and WebRTC signaling flow", async () => {
       agent_boot_started_at: 2000,
       wait_ms: 0,
     }, agentHeaders);
-    assert.equal(filePoll.agent_session.recovered, 1);
+    assert.equal(filePoll.agent_session.recovered, 0);
+    assert.equal(filePoll.agent_session.discarded_live, 1);
     assert.equal(filePoll.command.action, "file_put");
     const download = await fetch(`${baseUrl}/api/artifact-download.php?command_id=${filePoll.command.id}`, {
       headers: agentHeaders,
