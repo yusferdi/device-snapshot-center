@@ -109,6 +109,8 @@ test("browser, agent command, and WebRTC signaling flow", async () => {
     }, adminHeaders);
     const poll = await postJson(`${baseUrl}/api/poll.php`, {
       agent_version: "1.14.0",
+      agent_boot_id: "boot-a",
+      agent_boot_started_at: 1000,
       wait_ms: 0,
     }, agentHeaders);
     assert.equal(poll.command.action, "capture_screen");
@@ -118,6 +120,19 @@ test("browser, agent command, and WebRTC signaling flow", async () => {
       status: "succeeded",
       result_json: { test: true },
     }, agentHeaders);
+
+    await postJson(`${baseUrl}/api/live.php`, {
+      action: "capture",
+      device_id: enrollment.device_id,
+      profile: "flow",
+    }, adminHeaders);
+    const abandonedPoll = await postJson(`${baseUrl}/api/poll.php`, {
+      agent_version: "1.14.0",
+      agent_boot_id: "boot-a",
+      agent_boot_started_at: 1000,
+      wait_ms: 0,
+    }, agentHeaders);
+    assert.equal(abandonedPoll.command.action, "capture_screen");
 
     const uploadForm = new FormData();
     uploadForm.set("csrf_token", csrf);
@@ -136,8 +151,11 @@ test("browser, agent command, and WebRTC signaling flow", async () => {
 
     const filePoll = await postJson(`${baseUrl}/api/poll.php`, {
       agent_version: "1.14.1",
+      agent_boot_id: "boot-b",
+      agent_boot_started_at: 2000,
       wait_ms: 0,
     }, agentHeaders);
+    assert.equal(filePoll.agent_session.recovered, 1);
     assert.equal(filePoll.command.action, "file_put");
     const download = await fetch(`${baseUrl}/api/artifact-download.php?command_id=${filePoll.command.id}`, {
       headers: agentHeaders,

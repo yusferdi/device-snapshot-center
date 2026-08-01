@@ -184,6 +184,41 @@ function auditEvent(deviceId, commandId, type, details = {}) {
   return event;
 }
 
+function claimAgentBoot(device, body) {
+  const bootId = String(body.agent_boot_id || "").replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 64);
+  const bootStartedAt = Math.max(0, Number(body.agent_boot_started_at || 0));
+  if (!bootId || !bootStartedAt || device.agentBootId === bootId) {
+    return { accepted: true, changed: false, recovered: 0, discarded_live: 0 };
+  }
+  const lastSeenAgeMs = Date.now() - Date.parse(device.lastSeen || 0);
+  if (Number(device.agentBootStartedAt || 0) > bootStartedAt && Number.isFinite(lastSeenAgeMs) && lastSeenAgeMs <= 60000) {
+    return { accepted: false, changed: false, recovered: 0, discarded_live: 0 };
+  }
+
+  const ephemeral = new Set(["mouse_input", "keyboard_state"]);
+  let recovered = 0;
+  let discardedLive = 0;
+  for (const command of store.state.commands) {
+    if (command.deviceId !== device.id || command.status !== "running") continue;
+    command.status = "failed";
+    command.error = ephemeral.has(command.action)
+      ? "Live input discarded after agent restart"
+      : "Agent restarted before command completed";
+    command.completedAt = now();
+    if (ephemeral.has(command.action)) discardedLive += 1;
+    else recovered += 1;
+  }
+  device.agentBootId = bootId;
+  device.agentBootStartedAt = bootStartedAt;
+  if (recovered || discardedLive) {
+    auditEvent(device.id, null, "agent_boot_recovered", {
+      recovered_commands: recovered,
+      discarded_live_commands: discardedLive,
+    });
+  }
+  return { accepted: true, changed: true, recovered, discarded_live: discardedLive };
+}
+
 function deviceActionAllowed(device, action) {
   const base = ["health_check", "system_info", "network_interfaces", "list_log_files", "upload_log_file", "run_diagnostic", "capture_screen"];
   const groups = {
@@ -557,6 +592,10 @@ app.post("/api/enroll.php", async (request, response) => {
 
 app.post("/api/poll.php", requireDevice, async (request, response) => {
   const waitMs = Math.max(0, Math.min(25000, Number(request.body.wait_ms || 0)));
+  const agentSession = claimAgentBoot(request.device, request.body);
+  if (!agentSession.accepted) {
+    return response.status(409).json({ ok: false, error: "Agent process was superseded by a newer boot" });
+  }
   request.device.lastSeen = now();
   request.device.agentVersion = String(request.body.agent_version || request.device.agentVersion);
   const findCommand = () => store.state.commands.find((command) =>
@@ -582,7 +621,7 @@ app.post("/api/poll.php", requireDevice, async (request, response) => {
       requested,
       selected: requested === "long-poll" && waitMs > 0 ? "http-long-poll" : "http-poll",
     },
-    agent_session: { recovered: 0, discarded_live: 0 },
+    agent_session: agentSession,
   });
 });
 
