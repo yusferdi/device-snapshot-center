@@ -13,6 +13,6 @@
   "dependencies": {
     "node-datachannel": "^0.32.3",
     "robotjs": "^0.7.1",
-    "screenshot-desktop": "^1.15.4"
+    "screenshot-desktop": "^1.15.6"
   }
 }
