@@ -11,7 +11,7 @@
     "node": ">=18"
   },
   "dependencies": {
-    "node-datachannel": "^0.32.3",
+    "node-datachannel": "^0.33.2",
     "robotjs": "^0.7.1",
     "screenshot-desktop": "^1.15.4"
   }
