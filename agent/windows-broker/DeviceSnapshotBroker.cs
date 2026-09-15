@@ -92,7 +92,7 @@ namespace DeviceSnapshotBroker
             {
                 try
                 {
-                    int activeSessionId = NativeMethods.FindActiveSessionId();
+                    int activeSessionId = NativeMethods.FindActiveSessionId(workerSessionId);
                     if (activeSessionId < 0)
                     {
                         StopWorker("no active interactive session");
@@ -489,6 +489,17 @@ namespace DeviceSnapshotBroker
                     return;
                 }
                 var request = json.Deserialize<Dictionary<string, object>>(line);
+                if (Value<string>(request, "action", "") == "restart_chrome_remote_desktop")
+                {
+                    uint clientPid;
+                    var pipe = stream as NamedPipeServerStream;
+                    if (pipe == null || !NativeMethods.GetNamedPipeClientProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out clientPid)
+                        || Process.GetProcessById((int)clientPid).SessionId != sessionId)
+                    {
+                        writer.WriteLine(json.Serialize(Fail("Service restart requires a client in the broker session.")));
+                        return;
+                    }
+                }
                 writer.WriteLine(json.Serialize(Dispatch(request)));
             }
         }
@@ -516,6 +527,8 @@ namespace DeviceSnapshotBroker
                         return Pointer(request);
                     case "keyboard":
                         return Keyboard(request);
+                    case "restart_chrome_remote_desktop":
+                        return RestartChromeRemoteDesktop();
                     default:
                         return Fail("Unsupported bridge action: " + action);
                 }
@@ -523,6 +536,29 @@ namespace DeviceSnapshotBroker
             catch (Exception error)
             {
                 return Fail(error.Message);
+            }
+        }
+
+        private Dictionary<string, object> RestartChromeRemoteDesktop()
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(20);
+            BrokerService.Log("Chrome Remote Desktop restart requested session=" + sessionId);
+            using (var service = new ServiceController("chromoting"))
+            {
+                service.Refresh();
+                if (service.Status != ServiceControllerStatus.Stopped)
+                {
+                    if (service.Status != ServiceControllerStatus.StopPending) service.Stop();
+                    service.WaitForStatus(ServiceControllerStatus.Stopped, deadline - DateTime.UtcNow);
+                }
+                service.Start();
+                service.WaitForStatus(ServiceControllerStatus.Running, deadline - DateTime.UtcNow);
+                service.Refresh();
+                BrokerService.Log("Chrome Remote Desktop restart completed status=" + service.Status);
+                return Ok(new Dictionary<string, object> {
+                    { "service", "chromoting" }, { "status", service.Status.ToString() },
+                    { "completedAt", DateTime.UtcNow.ToString("o") }
+                });
             }
         }
 
@@ -738,57 +774,65 @@ namespace DeviceSnapshotBroker
 
         private T OnInputDesktop<T>(Func<IntPtr, T> action)
         {
-            T result = default(T);
-            Exception failure = null;
-            var thread = new Thread(() =>
+            Exception lastFailure = null;
+            for (int attempt = 0; attempt < 5; attempt++)
             {
-                IntPtr desktop = IntPtr.Zero;
-                try
+                T result = default(T);
+                Exception failure = null;
+                var thread = new Thread(() =>
                 {
-                    desktop = NativeMethods.OpenInputDesktop(0, false, NativeMethods.DESKTOP_ALL_ACCESS);
-                    if (desktop == IntPtr.Zero)
+                    IntPtr desktop = IntPtr.Zero;
+                    try
                     {
-                        throw new InvalidOperationException("OpenInputDesktop failed: " + Marshal.GetLastWin32Error());
-                    }
-                    bool switched = false;
-                    int switchError = 0;
-                    for (int attempt = 0; attempt < 4; attempt++)
-                    {
-                        if (NativeMethods.SetThreadDesktop(desktop))
+                        desktop = NativeMethods.OpenInputDesktop(0, false, NativeMethods.DESKTOP_ALL_ACCESS);
+                        if (desktop == IntPtr.Zero)
                         {
-                            switched = true;
-                            break;
+                            throw new InvalidOperationException("OpenInputDesktop failed: " + Marshal.GetLastWin32Error());
                         }
-                        switchError = Marshal.GetLastWin32Error();
-                        if (switchError != NativeMethods.ERROR_BUSY)
+                        if (!NativeMethods.SetThreadDesktop(desktop))
                         {
-                            break;
-                        }
-                        Thread.Sleep(75 * (attempt + 1));
-                    }
-                    if (!switched)
-                    {
-                        if (switchError != NativeMethods.ERROR_BUSY)
-                        {
+                            int switchError = Marshal.GetLastWin32Error();
                             throw new InvalidOperationException("SetThreadDesktop failed: " + switchError);
                         }
-                        BrokerService.Log("secure desktop bridge continuing after SetThreadDesktop busy session=" + sessionId);
+                        result = action(desktop);
                     }
-                    result = action(desktop);
-                }
-                catch (Exception error)
+                    catch (Exception error)
+                    {
+                        failure = error;
+                    }
+                    finally
+                    {
+                        if (desktop != IntPtr.Zero)
+                        {
+                            NativeMethods.CloseDesktop(desktop);
+                        }
+                    }
+                });
+                thread.IsBackground = true;
+                thread.Start();
+                thread.Join();
+                if (failure == null)
                 {
-                    failure = error;
+                    return result;
                 }
-                finally
+                lastFailure = failure;
+                if (!IsDesktopHandleRace(failure))
                 {
-                    if (desktop != IntPtr.Zero) NativeMethods.CloseDesktop(desktop);
+                    throw failure;
                 }
-            });
-            thread.Start();
-            thread.Join();
-            if (failure != null) throw failure;
-            return result;
+                BrokerService.Log("secure desktop handle changed; reopening input desktop attempt=" + (attempt + 1));
+                Thread.Sleep(100 * (attempt + 1));
+            }
+            throw lastFailure ?? new InvalidOperationException("Input desktop handle was unavailable.");
+        }
+
+        private static bool IsDesktopHandleRace(Exception error)
+        {
+            string message = error == null ? "" : error.Message;
+            return message.IndexOf("failed: 6", StringComparison.OrdinalIgnoreCase) >= 0
+                || message.IndexOf("failed: 170", StringComparison.OrdinalIgnoreCase) >= 0
+                || message.IndexOf("invalid handle", StringComparison.OrdinalIgnoreCase) >= 0
+                || message.IndexOf("handle is invalid", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private Dictionary<string, object> ScreenInfo()
@@ -949,6 +993,7 @@ namespace DeviceSnapshotBroker
         internal const uint MOUSEEVENTF_MIDDLEUP = 0x0040;
         internal const uint MOUSEEVENTF_WHEEL = 0x0800;
         internal const int ERROR_BUSY = 170;
+        internal const int ERROR_INVALID_HANDLE = 6;
         internal const uint KEYEVENTF_KEYUP = 0x0002;
         internal const byte VK_SHIFT = 0x10;
         internal const byte VK_CONTROL = 0x11;
@@ -1073,6 +1118,9 @@ namespace DeviceSnapshotBroker
         [DllImport("kernel32.dll", SetLastError = true)]
         internal static extern bool CloseHandle(IntPtr handle);
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        internal static extern bool GetNamedPipeClientProcessId(IntPtr pipe, out uint clientProcessId);
+
         [DllImport("kernel32.dll")]
         internal static extern IntPtr GetCurrentProcess();
 
@@ -1134,7 +1182,7 @@ namespace DeviceSnapshotBroker
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         internal static extern short VkKeyScan(char character);
 
-        internal static int FindActiveSessionId()
+        internal static int FindActiveSessionId(int preferredSessionId = -1)
         {
             IntPtr memory = IntPtr.Zero;
             try
@@ -1145,6 +1193,7 @@ namespace DeviceSnapshotBroker
                     return -1;
                 }
                 int size = Marshal.SizeOf(typeof(WTS_SESSION_INFO));
+                int disconnectedSessionId = -1;
                 for (int index = 0; index < count; index++)
                 {
                     var session = (WTS_SESSION_INFO)Marshal.PtrToStructure(
@@ -1155,8 +1204,15 @@ namespace DeviceSnapshotBroker
                     {
                         return session.SessionId;
                     }
+                    if (session.SessionId > 0 && session.State == WTS_CONNECTSTATE_CLASS.WTSDisconnected)
+                    {
+                        if (session.SessionId == preferredSessionId)
+                            disconnectedSessionId = preferredSessionId;
+                        else if (disconnectedSessionId < 0)
+                            disconnectedSessionId = session.SessionId;
+                    }
                 }
-                return -1;
+                return disconnectedSessionId;
             }
             finally
             {

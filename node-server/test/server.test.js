@@ -175,6 +175,28 @@ test("browser, agent command, and WebRTC signaling flow", async () => {
     assert.match(historyHtml, /file_put/);
     assert.match(historyHtml, /device_settings_updated/);
 
+    const restartForm = new URLSearchParams({
+      csrf_token: csrf, form: "device_power", return_view: "operations",
+      device_id: String(enrollment.device_id), operation: "restart_chrome_remote_desktop",
+    });
+    const restartResponse = await fetch(`${baseUrl}/actions`, {
+      method: "POST", redirect: "manual", headers: { cookie }, body: restartForm,
+    });
+    assert.equal(restartResponse.status, 302);
+    assert.equal(new URL(restartResponse.headers.get("location"), baseUrl).searchParams.has("error"), false);
+    const restartPoll = await postJson(`${baseUrl}/api/poll.php`, { wait_ms: 0 }, agentHeaders);
+    assert.equal(restartPoll.command.action, "device_power");
+    assert.equal(restartPoll.command.payload.operation, "restart_chrome_remote_desktop");
+    await postJson(`${baseUrl}/api/complete.php`, {
+      command_id: restartPoll.command.id, status: "succeeded",
+      result_json: { service: "chromoting", status: "Running" },
+    }, agentHeaders);
+    const deniedCsrf = await fetch(`${baseUrl}/actions`, {
+      method: "POST", redirect: "manual", headers: { cookie },
+      body: new URLSearchParams({ ...Object.fromEntries(restartForm), csrf_token: "invalid" }),
+    });
+    assert.equal(deniedCsrf.status, 403);
+
     const offer = { type: "offer", sdp: "v=0\r\n" };
     const created = await postJson(`${baseUrl}/api/webrtc.php`, {
       action: "create_offer",

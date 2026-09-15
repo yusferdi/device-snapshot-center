@@ -293,6 +293,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['form'] ?? '') === 'device_
             'display_on' => 'Display on',
             'restart_device' => 'Restart device',
             'restart_agent' => 'Restart agent',
+            'restart_chrome_remote_desktop' => 'Restart Chrome Remote Desktop',
         ];
         if (!array_key_exists($operation, $allowedOperations)) {
             throw new RuntimeException('Operasi power tidak valid.');
@@ -900,11 +901,14 @@ header('X-App-Release: ' . app_release());
                                 <option value="quiet_awake">Quiet awake: display off + keep agent alive</option>
                                 <option value="display_on">Display on</option>
                                 <option value="display_off">Display off</option>
+                                <option value="restart_chrome_remote_desktop">Restart Chrome Remote Desktop</option>
                                 <option value="restart_agent">Restart agent</option>
                                 <option value="restart_device">Restart device</option>
                             </select>
                         </label>
                         <button class="button danger" type="submit">Kirim Power Action</button>
+                        <button class="button secondary" type="submit" name="operation" value="restart_chrome_remote_desktop">Restart Chrome Remote Desktop</button>
+                        <p>Koneksi Chrome Remote Desktop terputus sementara. Hasil tersedia di Riwayat Tugas.</p>
                     </form>
                 </div>
             </section>

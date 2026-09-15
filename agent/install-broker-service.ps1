@@ -54,6 +54,9 @@ sc.exe create $ServiceName binPath= "`"$exe`"" start= auto obj= LocalSystem Disp
 if ($LASTEXITCODE -ne 0) { throw "Failed to create broker service." }
 sc.exe description $ServiceName "Maintains the Device Snapshot worker in the active interactive Windows session." | Out-Null
 sc.exe failure $ServiceName reset= 86400 actions= restart/5000/restart/15000/restart/60000 | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Failed to configure broker recovery." }
+sc.exe failureflag $ServiceName 1 | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Failed to enable broker failure recovery." }
 
 $legacyTask = Get-ScheduledTask -TaskName $LegacyTaskName -ErrorAction SilentlyContinue
 if ($legacyTask) {
@@ -76,7 +79,8 @@ if (Test-Path -LiteralPath $primaryLock) {
 }
 
 Start-Service -Name $ServiceName
-Start-Sleep -Seconds 2
 $service = Get-Service -Name $ServiceName
+$service.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Running, [TimeSpan]::FromSeconds(30))
+$service.Refresh()
 Write-Output "Installed ${ServiceName}: $($service.Status)"
 Write-Output "Broker log: $env:ProgramData\DeviceSnapshotCenter\broker.log"

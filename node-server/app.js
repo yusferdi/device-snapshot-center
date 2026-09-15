@@ -536,7 +536,7 @@ app.post("/actions", requireAdmin, upload.single("transfer_file"), requireCsrf, 
       message = "Recording session diminta.";
     } else if (form === "device_power") {
       const operation = String(request.body.operation || "");
-      const allowed = new Set(["quiet_awake", "display_off", "display_on", "restart_device", "restart_agent"]);
+      const allowed = new Set(["quiet_awake", "display_off", "display_on", "restart_device", "restart_agent", "restart_chrome_remote_desktop"]);
       if (!allowed.has(operation)) throw new Error("Operasi power tidak valid.");
       if (operation === "restart_agent") {
         queueAdminCommand(deviceId, "agent_restart", { reason: "requested_from_dashboard" });

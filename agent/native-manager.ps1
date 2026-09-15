@@ -369,7 +369,7 @@ function Install-PermanentStartupFromForm {
         $node = Install-PortableNode
         Install-AgentDependencies -NodePath $node
     }
-    Install-AgentTask -NodePath $node -WakeToRun ([bool] $wakeBox.Checked)
+    & (Join-Path $AgentRoot "install-broker-service.ps1") -AgentRoot $AgentRoot -NodePath $node -LegacyTaskName $script:TaskName
 }
 
 function Open-ServerDashboard {
@@ -1001,6 +1001,13 @@ function Refresh-Status {
     $config = Get-AgentConfig
     $processes = @(Get-AgentProcesses)
     $task = Get-TaskStatus
+    $broker = Get-Service -Name "DeviceSnapshotBroker" -ErrorAction SilentlyContinue
+    $bridgeReady = $false
+    try {
+        $bridgeReady = [System.IO.Directory]::GetFiles("\\.\pipe\") -contains ("\\.\pipe\DeviceSnapshotSecureBridge-" + [System.Diagnostics.Process]::GetCurrentProcess().SessionId)
+    } catch {
+        $bridgeReady = "Status unavailable"
+    }
     $taskRunning = $task.Installed -and $task.State -eq "Running"
     $agentRunning = $processes.Count -gt 0 -or $taskRunning
 
@@ -1014,8 +1021,8 @@ function Refresh-Status {
         "Agent stopped"
     }
     $agentTone = if ($agentRunning) { "good" } else { "warn" }
-    $taskLabel = if ($task.Installed) { "Startup task: $($task.State)" } else { "Startup task missing" }
-    $taskTone = if ($task.Installed) { "good" } else { "warn" }
+    $taskLabel = if ($broker) { "Broker: $($broker.Status) / $($broker.StartType)" } else { "Boot service not installed" }
+    $taskTone = if ($broker -and $broker.Status -eq "Running" -and $broker.StartType -eq "Automatic") { "good" } else { "warn" }
     $isAdmin = Test-IsAdmin
     $adminLabel = "Admin: " + ($(if ($isAdmin) { "yes" } else { "no" }))
     $adminTone = if ($isAdmin) { "info" } else { "warn" }
@@ -1023,7 +1030,8 @@ function Refresh-Status {
     Set-StatusLabel $agentStatus $agentLabel $agentTone
     Set-StatusLabel $taskStatus $taskLabel $taskTone
     Set-StatusLabel $adminStatus $adminLabel $adminTone
-    $quickPermanentButton.Text = if ($task.Installed) { "Repair Interactive Startup" } else { "Make Interactive Startup" }
+    $quickPermanentButton.Text = if ($broker) { "Repair Agent + Bridge Startup" } else { "Enable Agent + Bridge Startup" }
+    $installTaskButton.Text = "Install Agent + Bridge Startup"
     $startButton.Enabled = -not $agentRunning
     $startButton.Text = if ($agentRunning) { "Agent Running" } else { "Start Agent" }
     $stopButton.Enabled = $agentRunning
@@ -1034,10 +1042,10 @@ function Refresh-Status {
     $elevateButton.Enabled = -not $isAdmin
     $nodePathBox.Text = if ($node) { $node } else { "" }
     $footer.Text = "Agent root: $AgentRoot"
-    $taskDetailBox.Text = if ($task.Installed) {
-        "Installed: yes`r`nState: $($task.State)`r`nRuns as: $($task.UserId)`r`nLogon type: $($task.LogonType)`r`nStartup behavior: starts in the visible interactive desktop at sign-in; lock screen and UAC Secure Desktop are intentionally inaccessible."
+    $taskDetailBox.Text = if ($broker) {
+        "Broker: $($broker.Status)`r`nStartup: $($broker.StartType)`r`nSecure bridge in this session: $bridgeReady`r`nWindows starts the broker at boot. It supervises the bridge and launches the agent when a user session is available. No separate bridge launcher is needed."
     } else {
-        "Installed: no`r`nStartup behavior: agent will not start automatically at sign-in until you install the interactive startup task.`r`nNext step: click Relaunch as Admin, then Install Interactive Startup."
+        "Boot service not installed.`r`nUse Relaunch as Admin, then Install Agent + Bridge Startup. An interactive scheduled task alone does not start the secure bridge."
     }
 
     $serverUriBox.Text = [string] $config.serverUri

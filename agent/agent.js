@@ -906,7 +906,7 @@ function secureDesktopBridgeRequest(config, desktop, payload) {
   }
 
   const timeoutMs = Math.max(500, Number(config.secureDesktopBridgeTimeoutMs || 2500));
-  return new Promise((resolve, reject) => {
+  const requestOnce = () => new Promise((resolve, reject) => {
     const socket = net.createConnection(pipePath);
     let settled = false;
     let buffer = "";
@@ -958,6 +958,14 @@ function secureDesktopBridgeRequest(config, desktop, payload) {
         finish(secureDesktopBridgeError("Secure desktop bridge closed before responding."));
       }
     });
+  });
+  return requestOnce().catch(async (error) => {
+    if (!["capture", "status"].includes(payload?.action || "status")) throw error;
+    if (!/invalid handle|handle is invalid|failed: 6|failed: 170/i.test(String(error?.message || ""))) {
+      throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    return requestOnce();
   });
 }
 
@@ -1773,7 +1781,16 @@ async function devicePower(config, payload) {
     throw new Error("Power/display control is disabled in agent.config.json.");
   }
   const operation = String(payload?.operation || "").toLowerCase();
-  if (operation === "quiet_awake") {
+  if (operation === "restart_chrome_remote_desktop") {
+    if (process.platform !== "win32") throw new Error("Chrome Remote Desktop service restart requires Windows.");
+    if (!config.allowSecureDesktopBridge) throw new Error("Enable the native broker bridge to restart Chrome Remote Desktop.");
+    const desktop = await getDesktopState();
+    const result = await secureDesktopBridgeRequest(
+      { ...config, secureDesktopBridgeTimeoutMs: 25000 }, desktop,
+      { action: "restart_chrome_remote_desktop" }
+    );
+    return { operation, service: result.service, status: result.status, completedAt: result.completedAt };
+  } else if (operation === "quiet_awake") {
     quietAwakeActive = true;
     syncKeepAwake(config);
     await setDisplayPower("off");
